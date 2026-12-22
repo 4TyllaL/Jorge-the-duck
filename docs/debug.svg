@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-label="Modo Debug. Cinco perguntas, nenhuma resposta gravada: O que você esperava que acontecesse? E o que aconteceu de verdade? Você consegue reproduzir o problema? Qual foi a última coisa que você mudou antes disso começar? Você já conseguiu descobrir onde o problema começa?">
+<style>
+.serif{font-family:Georgia,'Times New Roman',serif}
+.sans{font-family:'Segoe UI',-apple-system,Helvetica,Arial,sans-serif}
+.a{animation:a 5s steps(1) infinite}.b{opacity:0;animation:b 5s steps(1) infinite}
+@keyframes a{0%{opacity:1}80%{opacity:0}92%{opacity:1}}
+@keyframes b{0%{opacity:0}80%{opacity:1}92%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.a,.b{animation:none}}
+</style>
+<rect width="1200" height="560" rx="20" fill="#16181d"/>
+<text class="sans" x="64" y="82" font-size="18" fill="#ffd43b" letter-spacing="4">MODO DEBUG</text><text class="serif" x="64" y="134" font-size="44" fill="#f6f1e4" >Cinco perguntas. Nenhuma resposta gravada.</text>
+<rect x="64" y="178" width="1072" height="1" fill="#343843"/>
+<text class="serif" x="64" y="224" font-size="30" fill="#ffd43b" >01</text>
+<text class="sans" x="144" y="222" font-size="27" fill="#f6f1e4" >O que você esperava que acontecesse?</text>
+<rect x="64" y="246" width="1072" height="1" fill="#343843"/>
+<text class="serif" x="64" y="292" font-size="30" fill="#ffd43b" >02</text>
+<text class="sans" x="144" y="290" font-size="27" fill="#f6f1e4" >E o que aconteceu de verdade?</text>
+<rect x="64" y="314" width="1072" height="1" fill="#343843"/>
+<text class="serif" x="64" y="360" font-size="30" fill="#ffd43b" >03</text>
+<text class="sans" x="144" y="358" font-size="27" fill="#f6f1e4" >Você consegue reproduzir o problema?</text>
+<rect x="64" y="382" width="1072" height="1" fill="#343843"/>
+<text class="serif" x="64" y="428" font-size="30" fill="#ffd43b" >04</text>
+<text class="sans" x="144" y="426" font-size="27" fill="#f6f1e4" >Qual foi a última coisa que você mudou antes disso começar?</text>
+<rect x="64" y="450" width="1072" height="1" fill="#343843"/>
+<text class="serif" x="64" y="496" font-size="30" fill="#ffd43b" >05</text>
+<text class="sans" x="144" y="494" font-size="27" fill="#f6f1e4" >Você já conseguiu descobrir onde o problema começa?</text>
+</svg>

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="424" viewBox="0 0 1200 424" role="img" aria-label="Você decide quanto ele se mexe. Estátua: fica onde você deixou. Passeador: dá uma volta e retorna. Explorador: está em todo lugar. Modo Trash desligado por padrão.">
+<style>
+.serif{font-family:Georgia,'Times New Roman',serif}
+.sans{font-family:'Segoe UI',-apple-system,Helvetica,Arial,sans-serif}
+.a{animation:a 5s steps(1) infinite}.b{opacity:0;animation:b 5s steps(1) infinite}
+@keyframes a{0%{opacity:1}80%{opacity:0}92%{opacity:1}}
+@keyframes b{0%{opacity:0}80%{opacity:1}92%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.a,.b{animation:none}}
+</style>
+<rect width="1200" height="424" rx="20" fill="#16181d"/>
+<text class="sans" x="64" y="82" font-size="18" fill="#ffd43b" letter-spacing="4">TEMPERAMENTO</text><text class="serif" x="64" y="134" font-size="44" fill="#f6f1e4" >Você decide quanto ele se mexe</text>
+<rect x="64" y="180" width="40" height="3" fill="#ffd43b"/>
+<text class="serif" x="64" y="230" font-size="32" fill="#f6f1e4" >Estátua</text>
+<text class="sans" x="64" y="270" font-size="21" fill="#c9ccd4" >Fica exatamente onde</text>
+<text class="sans" x="64" y="300" font-size="21" fill="#c9ccd4" >você deixou.</text>
+<rect x="428" y="180" width="40" height="3" fill="#ffd43b"/>
+<text class="serif" x="428" y="230" font-size="32" fill="#f6f1e4" >Passeador</text>
+<text class="sans" x="428" y="270" font-size="21" fill="#c9ccd4" >Dá uma volta, olha em</text>
+<text class="sans" x="428" y="300" font-size="21" fill="#c9ccd4" >volta e retorna.</text>
+<rect x="792" y="180" width="40" height="3" fill="#ffd43b"/>
+<text class="serif" x="792" y="230" font-size="32" fill="#f6f1e4" >Explorador</text>
+<text class="sans" x="792" y="270" font-size="21" fill="#c9ccd4" >Está em todo lugar,</text>
+<text class="sans" x="792" y="300" font-size="21" fill="#c9ccd4" >sem ninguém pedir.</text>
+<rect x="64" y="340" width="1072" height="1" fill="#343843"/>
+<text class="serif" x="64" y="388" font-size="22" fill="#8a8f9b" font-style="italic">Modo Trash, desligado por padrão: para quem prefere ser julgado.</text>
+</svg>
