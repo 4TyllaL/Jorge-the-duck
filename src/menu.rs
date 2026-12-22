@@ -6,10 +6,10 @@ use std::ptr::null;
 
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, PostMessageW, SetForegroundWindow,
-    SystemParametersInfoW, TrackPopupMenu, HMENU, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, SPI_GETSCREENREADER, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetForegroundWindow, PostMessageW,
+    SetForegroundWindow, SystemParametersInfoW, TrackPopupMenu, HMENU, MF_CHECKED, MF_GRAYED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, SPI_GETSCREENREADER, TPM_BOTTOMALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
 
 use crate::flyout::Model;
@@ -135,6 +135,7 @@ pub unsafe fn screen_reader_running() -> bool {
 pub unsafe fn show(owner: HWND, model: &Model, debug: Option<&Debug>, at: POINT) -> Option<usize> {
     let menu = build(&entries(model, debug));
     // Sem isto o menu não recebe o teclado nem fecha ao clicar fora.
+    let previous = GetForegroundWindow();
     SetForegroundWindow(owner);
     let id = TrackPopupMenu(
         menu,
@@ -147,6 +148,10 @@ pub unsafe fn show(owner: HWND, model: &Model, debug: Option<&Debug>, at: POINT)
     );
     PostMessageW(owner, WM_NULL, 0, 0);
     DestroyMenu(menu);
+    // Fechado sem clicar em outro app: o foco volta para onde estava.
+    if !previous.is_null() && GetForegroundWindow() == owner {
+        SetForegroundWindow(previous);
+    }
     (id > 0).then_some(id as usize)
 }
 

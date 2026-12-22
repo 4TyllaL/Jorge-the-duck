@@ -16,13 +16,15 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_WORDBREAK, FW_BOLD, FW_SEMIBOLD, TRANSPARENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW, PostMessageW,
-    RegisterClassExW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, GWLP_USERDATA,
-    HWND_NOTOPMOST, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_LBUTTONUP, WM_MOUSEACTIVATE, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetDlgCtrlID, GetWindowLongPtrW,
+    GetWindowTextW, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, GWLP_USERDATA, HWND_NOTOPMOST, HWND_TOPMOST,
+    IDC_HAND, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
+    WM_APP, WM_COMMAND, WM_LBUTTONUP, WM_MOUSEACTIVATE, WNDCLASSEXW, WS_CLIPCHILDREN,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+use crate::a11y::{self, Role};
 use crate::gfx::Canvas;
 use crate::system::Bounds;
 use crate::win::{ui_font, w};
@@ -51,6 +53,32 @@ struct HitRect {
     y1: i32,
 }
 
+/// Deixa em `parent` os botões de `spec`. Se ações e nomes não mudaram, os
+/// mesmos continuam vivos (só mudam de lugar): o balão é redesenhado quando o
+/// pato pousa, e recriar tiraria o botão que o leitor de tela está lendo.
+unsafe fn sync_buttons(parent: HWND, live: &mut Vec<HWND>, spec: &[(usize, &str, HitRect)]) {
+    let unchanged = live.len() == spec.len()
+        && live.iter().zip(spec).all(|(&button, &(action, name, _))| {
+            let mut text = [0u16; 128];
+            let len = GetWindowTextW(button, text.as_mut_ptr(), text.len() as i32);
+            GetDlgCtrlID(button) == action as i32
+                && String::from_utf16_lossy(&text[..len.max(0) as usize]) == name
+        });
+    if unchanged {
+        for (&button, &(_, _, r)) in live.iter().zip(spec) {
+            MoveWindow(button, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, 0);
+        }
+        return;
+    }
+    for old in live.drain(..) {
+        DestroyWindow(old);
+    }
+    for &(action, name, r) in spec {
+        let rect = (r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+        live.push(a11y::button(parent, action, name, Role::Button, rect));
+    }
+}
+
 impl HitRect {
     fn contains(self, x: i32, y: i32) -> bool {
         x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
@@ -70,6 +98,7 @@ pub struct Bubble {
     hwnd: HWND,
     visible: bool,
     hit: Box<BubbleHitState>,
+    buttons: Vec<HWND>,
 }
 
 impl Bubble {
@@ -93,7 +122,7 @@ impl Bubble {
             ex,
             class.as_ptr(),
             null(),
-            WS_POPUP,
+            WS_POPUP | WS_CLIPCHILDREN,
             0,
             0,
             1,
@@ -115,11 +144,17 @@ impl Bubble {
             hwnd,
             visible: false,
             hit,
+            buttons: Vec::new(),
         }
     }
 
     pub fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    /// Troca os botões que o leitor de tela enxerga sobre os desenhados.
+    unsafe fn set_buttons(&mut self, buttons: &[(usize, &str, HitRect)]) {
+        sync_buttons(self.hwnd, &mut self.buttons, buttons);
     }
 
     pub unsafe fn set_topmost(&self, topmost: bool) {
@@ -151,6 +186,7 @@ impl Bubble {
         self.hit.back_rect = None;
         self.hit.next_rect = None;
         self.hit.cancel_rect = None;
+        self.set_buttons(&[]);
 
         let s = |v: i32| v * dpi.max(96) as i32 / 96;
         let u = (dpi.max(96) as i32 / 48).max(2);
@@ -427,6 +463,19 @@ impl Bubble {
 
         restore_opaque_interior(&mut canvas, u, body);
         canvas.present(self.hwnd, Some((left, top)));
+        // Botões antes do texto: quem ouvir a mudança já os encontra.
+        let next_name = next_label.trim_matches(|c: char| !c.is_alphanumeric());
+        let mut buttons = Vec::new();
+        if let Some(r) = self.hit.back_rect {
+            buttons.push((DEBUG_ACTION_BACK, "Pergunta anterior", r));
+        }
+        if let Some(r) = self.hit.next_rect {
+            buttons.push((DEBUG_ACTION_NEXT, next_name, r));
+        }
+        if let Some(r) = self.hit.cancel_rect {
+            buttons.push((DEBUG_ACTION_CANCEL, "Fechar Modo Debug", r));
+        }
+        self.set_buttons(&buttons);
         SetWindowTextW(self.hwnd, w(accessible_text).as_ptr());
         ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         self.visible = true;
@@ -437,6 +486,7 @@ impl Bubble {
         self.hit.back_rect = None;
         self.hit.next_rect = None;
         self.hit.cancel_rect = None;
+        self.set_buttons(&[]);
         if !self.hwnd.is_null() && self.visible {
             ShowWindow(self.hwnd, SW_HIDE);
             SetWindowTextW(self.hwnd, w("").as_ptr());
@@ -498,6 +548,14 @@ fn restore_opaque_interior(canvas: &mut Canvas, u: i32, body: i32) {
 unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        // `BN_CLICKED` dos botões nativos: o id é a própria ação.
+        WM_COMMAND if lp != 0 && (wp >> 16) == 0 => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const BubbleHitState;
+            if !ptr.is_null() && !(*ptr).owner.is_null() {
+                PostMessageW((*ptr).owner, WM_DEBUG_ACTION, wp & 0xFFFF, 0);
+            }
+            0
+        }
         WM_LBUTTONUP => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const BubbleHitState;
             if !ptr.is_null() {
@@ -521,5 +579,49 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             0
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod button_tests {
+    use super::*;
+
+    #[test]
+    fn redrawing_keeps_the_same_buttons() {
+        // Redesenhar o balão não pode trocar o botão que o leitor de tela lê.
+        let at = |y| HitRect {
+            x0: 0,
+            y0: y,
+            x1: 40,
+            y1: y + 20,
+        };
+        unsafe {
+            let parent = CreateWindowExW(
+                0,
+                w("STATIC").as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                100,
+                100,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!parent.is_null());
+            let mut live = Vec::new();
+            sync_buttons(parent, &mut live, &[(1, "Próxima", at(0))]);
+            let first = live.clone();
+            sync_buttons(parent, &mut live, &[(1, "Próxima", at(30))]);
+            assert_eq!(live, first, "o mesmo botão deveria continuar vivo");
+            let mut rect = std::mem::zeroed();
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(live[0], &mut rect);
+            assert_eq!(rect.top, 30, "e acompanhar a nova posição");
+            sync_buttons(parent, &mut live, &[(1, "Concluir", at(30))]);
+            assert_ne!(live, first, "nome novo é um botão novo");
+            DestroyWindow(parent);
+        }
     }
 }

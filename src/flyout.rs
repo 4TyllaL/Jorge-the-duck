@@ -1,5 +1,6 @@
 //! Painel do pato (clique direito / bandeja), desenhado à mão no estilo do balão.
-//! Fecha ao perder o foco ou com Esc; setas e Enter também funcionam.
+//! Fecha ao perder o foco ou com Esc; Tab, setas, Enter e Espaço navegam. Por
+//! baixo do desenho há botões nativos, que o leitor de tela enxerga.
 //! A escolha volta para a janela do pato como `WM_COMMAND`.
 
 use std::cell::RefCell;
@@ -13,22 +14,28 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SPACE, VK_UP,
+    GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE,
+    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, PostMessageW, RegisterClassExW,
-    SetForegroundWindow, ShowWindow, IDC_ARROW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE,
-    WM_COMMAND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetDlgItem, GetForegroundWindow, LoadCursorW,
+    PostMessageW, RegisterClassExW, SetForegroundWindow, ShowWindow, IDC_ARROW, SW_SHOW,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NCDESTROY, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
+use crate::a11y::{self, Role, WM_A11Y_FOCUS, WM_A11Y_KEY};
 use crate::gfx::Canvas;
 use crate::sprite::{self, Face, Pose};
 use crate::system::Bounds;
 use crate::win::{self, ui_font, w};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// Um botão foi acionado (`wparam` = índice do item).
+const WM_PICK: u32 = WM_APP + 6;
+/// Fecha se o painel ainda estiver inativo.
+const WM_CLOSE_IF_INACTIVE: u32 = WM_APP + 7;
 
 const WIDTH: i32 = 232;
 const HEADER_H: i32 = 76;
@@ -41,13 +48,15 @@ const CREAM: u32 = 0xFFFF_F0BD;
 const ORANGE: u32 = 0xFFFF_8C24;
 const TRACK: u32 = 0xFFE4_DACB;
 const INK: u32 = 0xFF3B_2314;
-const SOFT_INK: u32 = 0xFF8A_6A4F;
+const SOFT_INK: u32 = 0xFF6B_4F3A;
 
 /// Um botão ou interruptor, em pixels a 96 DPI.
 #[derive(Debug, Clone, Copy)]
 pub struct Item {
     pub id: usize,
     pub label: &'static str,
+    /// Nome do grupo, para o leitor de tela ("Tamanho"); vazio se não houver.
+    pub group: &'static str,
     pub kind: Kind,
     pub rect: (i32, i32, i32, i32),
 }
@@ -84,6 +93,7 @@ pub fn layout(m: &Model) -> (Vec<Item>, i32) {
     items.push(Item {
         id: m.talk,
         label: "Falar comigo",
+        group: "",
         kind: Kind::Primary,
         rect: (left, y, inner, 32),
     });
@@ -91,16 +101,18 @@ pub fn layout(m: &Model) -> (Vec<Item>, i32) {
     items.push(Item {
         id: m.debug.0,
         label: m.debug.1,
+        group: "",
         kind: Kind::Segment { on: false },
         rect: (left, y, inner, 26),
     });
     y += 34;
     let seg = inner / 3;
-    for row in [m.sizes, m.modes] {
+    for (group, row) in [("Tamanho", m.sizes), ("Comportamento", m.modes)] {
         for (i, (id, label, on)) in row.into_iter().enumerate() {
             items.push(Item {
                 id,
                 label,
+                group,
                 kind: Kind::Segment { on },
                 rect: (left + i as i32 * seg, y, seg, 26),
             });
@@ -112,6 +124,7 @@ pub fn layout(m: &Model) -> (Vec<Item>, i32) {
         items.push(Item {
             id,
             label,
+            group: "",
             kind: Kind::Switch { on },
             rect: (left, y, inner, ROW_H),
         });
@@ -125,11 +138,41 @@ pub fn layout(m: &Model) -> (Vec<Item>, i32) {
         items.push(Item {
             id,
             label,
+            group: "",
             kind: Kind::Plain,
             rect: (left + i as i32 * (inner / 2), y, inner / 2, ROW_H),
         });
     }
     (items, y + ROW_H + 10)
+}
+
+impl Item {
+    /// O que o leitor de tela anuncia.
+    fn name(&self) -> String {
+        if self.group.is_empty() {
+            self.label.to_string()
+        } else {
+            format!("{}: {}", self.group, self.label)
+        }
+    }
+
+    fn role(&self) -> Role {
+        match self.kind {
+            Kind::Switch { on } => Role::Check(on),
+            Kind::Segment { on } if !self.group.is_empty() => Role::Radio(on),
+            _ => Role::Button,
+        }
+    }
+}
+
+/// Índice do item do botão `id` (1..=count); qualquer outro valor não existe.
+fn item_index(id: usize, count: usize) -> Option<usize> {
+    id.checked_sub(1).filter(|&index| index < count)
+}
+
+/// Próximo item na ordem de foco, dando a volta.
+fn step(current: usize, count: usize, back: bool) -> usize {
+    (current + if back { count - 1 } else { 1 }) % count
 }
 
 struct Panel {
@@ -138,6 +181,9 @@ struct Panel {
     items: Vec<Item>,
     trash: bool,
     hover: Option<usize>,
+    focus: Option<usize>,
+    /// Quem estava em primeiro plano antes de o painel abrir.
+    previous: HWND,
     dpi: i32,
 }
 
@@ -237,6 +283,7 @@ impl Panel {
             let r = self.scaled(item.rect);
             let (x, y, iw, ih) = r;
             let hover = self.hover == Some(index);
+            let focused = self.focus == Some(index);
             match item.kind {
                 Kind::Primary => {
                     self.pill(r, OUTLINE);
@@ -252,7 +299,12 @@ impl Panel {
                     } else {
                         TRACK
                     };
-                    self.pill((x + u / 2, y, iw - u, ih), fill);
+                    if on {
+                        self.pill((x + u / 2, y, iw - u, ih), OUTLINE);
+                        self.pill((x + u / 2 + u, y + u, iw - 3 * u, ih - 2 * u), fill);
+                    } else {
+                        self.pill((x + u / 2, y, iw - u, ih), fill);
+                    }
                     self.text(item.label, r, 12, on, if on { INK } else { SOFT_INK }, true);
                 }
                 Kind::Switch { on } => {
@@ -263,10 +315,11 @@ impl Panel {
                     self.text(item.label, label, 13, false, INK, false);
                     let (sw, sh) = (self.s(32), self.s(16));
                     let (sx, sy) = (x + iw - sw - self.s(8), y + (ih - sh) / 2);
+                    self.pill((sx - u, sy - u, sw + 2 * u, sh + 2 * u), OUTLINE);
                     self.pill((sx, sy, sw, sh), if on { ORANGE } else { TRACK });
                     let knob = sh - 2 * u;
                     let kx = if on { sx + sw - knob - u } else { sx + u };
-                    self.pill((kx, sy + u, knob, knob), PAPER);
+                    self.pill((kx, sy + u, knob, knob), if on { PAPER } else { INK });
                 }
                 Kind::Plain => {
                     if hover {
@@ -274,6 +327,14 @@ impl Panel {
                     }
                     self.text(item.label, r, 12, false, SOFT_INK, true);
                 }
+            }
+            if focused {
+                // Anel de foco do teclado, por fora do item.
+                let t = u.max(2);
+                self.canvas.fill(x - t, y - t, iw + 2 * t, t, INK);
+                self.canvas.fill(x - t, y + ih, iw + 2 * t, t, INK);
+                self.canvas.fill(x - t, y, t, ih, INK);
+                self.canvas.fill(x + iw, y, t, ih, INK);
             }
         }
 
@@ -290,9 +351,17 @@ impl Panel {
     }
 }
 
-/// Fecha o painel e entrega a escolha à janela do pato.
-unsafe fn choose(hwnd: HWND, owner: HWND, id: usize) {
+/// Fecha a pedido do usuário e devolve o foco a quem o tinha.
+unsafe fn close(hwnd: HWND, previous: HWND) {
+    if !previous.is_null() && GetForegroundWindow() == hwnd {
+        SetForegroundWindow(previous);
+    }
     DestroyWindow(hwnd);
+}
+
+/// Fecha o painel e entrega a escolha à janela do pato.
+unsafe fn choose(hwnd: HWND, owner: HWND, previous: HWND, id: usize) {
+    close(hwnd, previous);
     PostMessageW(owner, WM_COMMAND, id, 0);
 }
 
@@ -321,7 +390,7 @@ pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds, dpi: u3
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         class.as_ptr(),
         w("Configurações do Jorge").as_ptr(),
-        WS_POPUP,
+        WS_POPUP | WS_CLIPCHILDREN,
         0,
         0,
         width,
@@ -340,6 +409,8 @@ pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds, dpi: u3
         items,
         trash: model.trash,
         hover: None,
+        focus: None,
+        previous: GetForegroundWindow(),
         dpi,
     }));
     win::set_window_state(hwnd, Rc::clone(&state));
@@ -347,6 +418,19 @@ pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds, dpi: u3
     state.borrow_mut().draw(hwnd, Some(pos));
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
+    // Criados sem o estado emprestado: a criação manda mensagens ao painel.
+    let buttons: Vec<_> = {
+        let p = state.borrow();
+        p.items
+            .iter()
+            .map(|i| (i.name(), i.role(), p.scaled(i.rect)))
+            .collect()
+    };
+    for (index, (name, role, rect)) in buttons.iter().enumerate() {
+        // Ids a partir de 1: o 0 não é um controle.
+        a11y::button(hwnd, index + 1, name, *role, *rect);
+    }
+    SetFocus(GetDlgItem(hwnd, 1));
 }
 
 unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -387,47 +471,76 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         }
         WM_LBUTTONUP => {
             let (x, y) = point();
-            let picked = state
-                .try_borrow()
-                .ok()
-                .and_then(|p| p.at(x, y).map(|i| (p.owner, p.items[i].id)));
-            if let Some((owner, id)) = picked {
-                choose(hwnd, owner, id);
+            let picked = state.try_borrow().ok().and_then(|p| p.at(x, y));
+            if let Some(index) = picked {
+                PostMessageW(hwnd, WM_PICK, index, 0);
             }
             0
         }
-        WM_KEYDOWN => {
-            let key = wp as u16;
-            if key == VK_ESCAPE {
-                DestroyWindow(hwnd);
-                return 0;
+        // `BN_CLICKED` de um botão nativo (teclado assistivo, `Invoke`).
+        WM_COMMAND if lp != 0 && (wp >> 16) == 0 => {
+            // `WM_PICK` ignora um índice que não existe.
+            if let Some(index) = item_index(wp, usize::MAX) {
+                PostMessageW(hwnd, WM_PICK, index, 0);
             }
-            let mut picked = None;
+            0
+        }
+        WM_PICK => {
+            let picked = state
+                .try_borrow()
+                .ok()
+                .and_then(|p| p.items.get(wp).map(|i| (p.owner, p.previous, i.id)));
+            if let Some((owner, previous, id)) = picked {
+                choose(hwnd, owner, previous, id);
+            }
+            0
+        }
+        WM_A11Y_FOCUS => {
             if let Ok(mut p) = state.try_borrow_mut() {
-                let count = p.items.len();
-                match key {
-                    VK_DOWN | VK_RIGHT => {
-                        p.hover = Some(p.hover.map_or(0, |i| (i + 1) % count));
-                        p.draw(hwnd, None);
-                    }
-                    VK_UP | VK_LEFT => {
-                        p.hover = Some(p.hover.map_or(count - 1, |i| (i + count - 1) % count));
-                        p.draw(hwnd, None);
-                    }
-                    VK_RETURN | VK_SPACE => {
-                        picked = p.hover.map(|i| (p.owner, p.items[i].id));
-                    }
-                    _ => {}
+                if let Some(index) = item_index(wp, p.items.len()) {
+                    p.focus = Some(index);
+                    p.draw(hwnd, None);
                 }
             }
-            if let Some((owner, id)) = picked {
-                choose(hwnd, owner, id);
-            }
+            0
+        }
+        WM_A11Y_KEY | WM_KEYDOWN => {
+            let key = wp as u16;
+            let Some((count, previous, focus)) = state
+                .try_borrow()
+                .ok()
+                .map(|p| (p.items.len(), p.previous, p.focus.unwrap_or(0)))
+            else {
+                return 0;
+            };
+            let back = match key {
+                VK_ESCAPE => {
+                    close(hwnd, previous);
+                    return 0;
+                }
+                VK_RETURN | VK_SPACE => {
+                    PostMessageW(hwnd, WM_PICK, focus, 0);
+                    return 0;
+                }
+                VK_TAB => GetKeyState(VK_SHIFT as i32) < 0,
+                VK_DOWN | VK_RIGHT => false,
+                VK_UP | VK_LEFT => true,
+                _ => return 0,
+            };
+            SetFocus(GetDlgItem(hwnd, step(focus, count, back) as i32 + 1));
             0
         }
         WM_ACTIVATE => {
             if (wp & 0xFFFF) as u32 == WA_INACTIVE {
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                PostMessageW(hwnd, WM_CLOSE_IF_INACTIVE, 0, 0);
+            }
+            0
+        }
+        // Tecnologias assistivas desativam e reativam o painel antes de clicar:
+        // só fecha se ele continuar inativo quando a mensagem for tratada.
+        WM_CLOSE_IF_INACTIVE => {
+            if GetForegroundWindow() != hwnd {
+                DestroyWindow(hwnd);
             }
             0
         }
@@ -442,6 +555,191 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample() -> Model {
+        Model {
+            talk: 1,
+            debug: (15, "Cancelar Debug"),
+            sizes: [
+                (2, "Pequeno", false),
+                (3, "Médio", true),
+                (4, "Grande", false),
+            ],
+            modes: [
+                (12, "Estátua", true),
+                (13, "Passeador", false),
+                (14, "Explorador", false),
+            ],
+            switches: [
+                "Modo Trash",
+                "Palavrões",
+                "Sempre no topo",
+                "Som",
+                "Mostrar Jorge",
+                "Iniciar com o Windows",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| (20 + i, label, i % 2 == 0))
+            .collect(),
+            reset: 10,
+            quit: 11,
+            trash: false,
+        }
+    }
+
+    fn contrast(a: u32, b: u32) -> f32 {
+        let lum = |c: u32| {
+            let channel = |shift: u32| {
+                let v = ((c >> shift) & 0xFF) as f32 / 255.0;
+                if v <= 0.040_45 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn text_and_controls_have_enough_contrast() {
+        // WCAG: 4,5:1 para texto, 3:1 para o que delimita um controle.
+        for bg in [PAPER, CREAM, TRACK, YELLOW] {
+            assert!(contrast(INK, bg) >= 4.5, "tinta em {bg:08X}");
+            assert!(contrast(OUTLINE, bg) >= 3.0, "contorno em {bg:08X}");
+        }
+        for bg in [PAPER, CREAM, TRACK] {
+            assert!(contrast(SOFT_INK, bg) >= 4.5, "tinta suave em {bg:08X}");
+        }
+        assert!(contrast(INK, ORANGE) >= 4.5);
+    }
+
+    /// Desenha o painel em 100%, 125%, 150% e 200%, confere se cada rótulo cabe
+    /// e grava `target/panel_dpi.bmp` para conferência visual.
+    #[test]
+    fn labels_fit_at_every_scale() {
+        use windows_sys::Win32::Foundation::SIZE;
+        use windows_sys::Win32::Graphics::Gdi::GetTextExtentPoint32W;
+        let mut sheets = Vec::new();
+        for dpi in [96, 120, 144, 192] {
+            let (items, height) = layout(&sample());
+            let canvas = unsafe { Canvas::new(WIDTH * dpi / 96, height * dpi / 96) }.unwrap();
+            let mut panel = Panel {
+                owner: null_mut(),
+                canvas,
+                items,
+                trash: false,
+                hover: None,
+                focus: Some(2),
+                previous: null_mut(),
+                dpi,
+            };
+            for item in panel.items.clone() {
+                let (_, _, width, _) = panel.scaled(item.rect);
+                let (size, room) = match item.kind {
+                    Kind::Primary => (14, width),
+                    Kind::Switch { .. } => (13, width - panel.s(52)),
+                    _ => (12, width),
+                };
+                let text = w(item.label);
+                let mut extent = SIZE { cx: 0, cy: 0 };
+                unsafe {
+                    let font = ui_font(panel.s(size), FW_BOLD);
+                    let old = SelectObject(panel.canvas.dc, font);
+                    GetTextExtentPoint32W(
+                        panel.canvas.dc,
+                        text.as_ptr(),
+                        text.len() as i32 - 1,
+                        &mut extent,
+                    );
+                    SelectObject(panel.canvas.dc, old);
+                    DeleteObject(font);
+                }
+                assert!(
+                    extent.cx <= room,
+                    "{} não cabe a {dpi} DPI: {} > {room}",
+                    item.label,
+                    extent.cx
+                );
+            }
+            unsafe { panel.draw(null_mut(), None) };
+            let (cw, ch) = (panel.canvas.width as usize, panel.canvas.height as usize);
+            sheets.push((cw, ch, panel.canvas.pixels().to_vec()));
+        }
+        let gap = 16;
+        let total_w: usize = sheets.iter().map(|s| s.0 + gap).sum();
+        let total_h = sheets.iter().map(|s| s.1).max().unwrap();
+        let mut rgba = vec![90u8; total_w * total_h * 4];
+        let mut left = 0;
+        for (cw, ch, pixels) in sheets {
+            for y in 0..ch {
+                for x in 0..cw {
+                    let p = pixels[y * cw + x];
+                    if p >> 24 == 255 {
+                        let at = (y * total_w + left + x) * 4;
+                        rgba[at..at + 3].copy_from_slice(&[
+                            (p >> 16) as u8,
+                            (p >> 8) as u8,
+                            p as u8,
+                        ]);
+                    }
+                }
+            }
+            left += cw + gap;
+        }
+        std::fs::create_dir_all("target").unwrap();
+        let path = std::path::Path::new("target/panel_dpi.bmp");
+        crate::sprite::write_bmp_24(path, total_w, total_h, &rgba);
+    }
+
+    #[test]
+    fn button_ids_outside_the_panel_are_ignored() {
+        assert_eq!(item_index(1, 3), Some(0));
+        assert_eq!(item_index(3, 3), Some(2));
+        for id in [0, 4, usize::MAX] {
+            assert_eq!(item_index(id, 3), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn focus_order_wraps_both_ways() {
+        assert_eq!(step(0, 15, false), 1);
+        assert_eq!(step(14, 15, false), 0);
+        assert_eq!(step(0, 15, true), 14);
+    }
+
+    #[test]
+    fn every_item_has_a_unique_name_and_a_role_with_state() {
+        let model = Model {
+            talk: 1,
+            debug: (15, "Modo Debug"),
+            sizes: [
+                (2, "Pequeno", false),
+                (3, "Médio", true),
+                (4, "Grande", false),
+            ],
+            modes: [
+                (12, "Estátua", true),
+                (13, "Passeador", false),
+                (14, "Explorador", false),
+            ],
+            switches: vec![(5, "Som", true)],
+            reset: 10,
+            quit: 11,
+            trash: false,
+        };
+        let (items, _) = layout(&model);
+        let names: std::collections::HashSet<_> = items.iter().map(Item::name).collect();
+        assert_eq!(names.len(), items.len());
+        let role = |name: &str| items.iter().find(|i| i.name() == name).unwrap().role();
+        assert_eq!(role("Tamanho: Médio"), Role::Radio(true));
+        assert_eq!(role("Comportamento: Passeador"), Role::Radio(false));
+        assert_eq!(role("Som"), Role::Check(true));
+        assert_eq!(role("Modo Debug"), Role::Button);
+    }
 
     #[test]
     fn items_fit_inside_the_panel_without_overlapping() {

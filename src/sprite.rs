@@ -589,7 +589,7 @@ pub fn draw_icon_bgra(size: usize) -> Vec<u32> {
 }
 
 #[cfg(test)]
-fn write_bmp_24(path: &std::path::Path, w: usize, h: usize, rgba: &[u8]) {
+pub(crate) fn write_bmp_24(path: &std::path::Path, w: usize, h: usize, rgba: &[u8]) {
     let row_stride = (w * 3 + 3) & !3;
     let img_size = row_stride * h;
     let file_size = 54 + img_size;

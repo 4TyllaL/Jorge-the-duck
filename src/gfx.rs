@@ -129,3 +129,22 @@ impl Drop for Canvas {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetGuiResources};
+
+    #[test]
+    fn dropping_a_canvas_returns_its_gdi_objects() {
+        const ROUNDS: u32 = 500;
+        let gdi = || unsafe { GetGuiResources(GetCurrentProcess(), 0) };
+        let before = gdi();
+        for _ in 0..ROUNDS {
+            assert!(unsafe { Canvas::new(64, 64) }.is_some());
+        }
+        // Folga para os outros testes, que desenham ao mesmo tempo. Um vazamento
+        // deixaria pelo menos um objeto por volta.
+        assert!(gdi() < before + ROUNDS / 2, "{before} -> {}", gdi());
+    }
+}

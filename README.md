@@ -81,7 +81,7 @@ O executável sai em `target\release\jorge-the-duck.exe`. Abra e ele já está t
 - Não lê o que você digita. Nem sabe se você está digitando.
 - Olha a posição do mouse e se há um programa em tela cheia, para saber onde e quando aparecer.
 - O Modo Debug não tem campo de resposta: não há o que gravar.
-- Grava a configuração em `%APPDATA%\JorgeTheDuck\config.cfg`. Se ela estiver corrompida, guarda uma cópia `config.cfg.invalido` e avisa.
+- Grava a configuração em `%APPDATA%\JorgeTheDuck\config.cfg`. Se ela tiver algo inválido, guarda uma cópia `config.cfg.invalido` e avisa. Detalhes em [docs/SEGURANCA.md](docs/SEGURANCA.md).
 - Só mexe no registro se você ligar **Iniciar com o Windows** (chave `Run` do seu usuário).
 
 > **JORGE**
@@ -112,14 +112,15 @@ src/
   menu.rs       o menu para teclado e leitor de tela
 ```
 
-Teste de fumaça no app de verdade (depois do `cargo build --release`, com o Jorge fechado): `tools\smoke.ps1`. Gravações curtas do app estão em [docs/demo](docs/demo).
+Teste de fumaça no app de verdade (depois do `cargo build --release`, com o Jorge fechado): `tools\smoke.ps1`. Ele usa o seu teclado e puxa o foco, então rode com o PC livre; com `-Gestures` usa também o mouse. O que falta testar está no [backlog](docs/BACKLOG.md). Gravações curtas do app estão em [docs/demo](docs/demo).
 
 ---
 
 ## 📎 Limitações conhecidas
 
 - Arremessado, ele não passa para outro monitor. Arrastado, passa.
-- O painel desenhado e os botões do balão são para mouse; pelo teclado, use o menu da bandeja.
+- O painel aceita teclado depois de aberto, mas pelo teclado a bandeja abre o menu. Os botões do balão não recebem foco: use o menu.
+- Ainda não foi testado com o Narrator.
 - O executável não é assinado, então o Windows pode avisar antes de abrir.
 - Ele some quando há tela cheia em **qualquer** monitor.
 

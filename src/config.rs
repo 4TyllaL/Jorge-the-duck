@@ -5,18 +5,28 @@
 //! - Never silently swallows write errors.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::time::Duration;
 
+use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RRF_RT_REG_SZ,
 };
 
 const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE_NAME: &str = "JorgeTheDuck";
 const DATA_DIR: &str = "JorgeTheDuck";
+
+/// O arquivo do Jorge tem uns 150 bytes.
+const MAX_FILE_BYTES: u64 = 64 * 1024;
+/// Faixa das coordenadas de janela no Windows.
+const COORDINATES: std::ops::RangeInclusive<i32> = -32_768..=32_767;
+/// Quantas cópias inválidas ou temporários convivem na pasta.
+const MAX_COPIES: u32 = 10;
 
 // Nomes de antes de o produto se chamar Jorge the Duck, só para migrar.
 const LEGACY_RUN_VALUE_NAME: &str = "DuckDebugging";
@@ -122,71 +132,69 @@ impl Config {
         out
     }
 
-    pub fn parse(content: &str) -> Self {
+    /// Lê o texto inteiro ou nada: aproveitar só parte dele faria a próxima
+    /// gravação apagar o resto. Chaves ausentes ficam no padrão.
+    pub fn parse(content: &str) -> Result<Self, String> {
         let mut cfg = Self::default();
-        for line in content.lines() {
+        let mut seen: Vec<&str> = Vec::new();
+        for (number, line) in content.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
+            let bad = |what| format!("linha {}: {what}", number + 1);
             let Some((key, val)) = line.split_once('=') else {
-                continue;
+                return Err(bad("não é chave=valor"));
             };
-            match (key.trim(), val.trim()) {
-                ("x", v) => cfg.x = v.parse::<i32>().ok(),
-                ("y", v) => cfg.y = v.parse::<i32>().ok(),
-                ("always_on_top", v) => {
-                    if let Ok(b) = v.parse::<bool>() {
-                        cfg.always_on_top = b;
-                    }
-                }
-                ("sound_enabled", v) => {
-                    if let Ok(b) = v.parse::<bool>() {
-                        cfg.sound_enabled = b;
-                    }
-                }
-                ("visible", v) => {
-                    if let Ok(b) = v.parse::<bool>() {
-                        cfg.visible = b;
-                    }
-                }
-                ("trash_mode", v) => {
-                    if let Ok(b) = v.parse::<bool>() {
-                        cfg.trash_mode = b;
-                    }
-                }
-                ("swearing", v) => {
-                    if let Ok(b) = v.parse::<bool>() {
-                        cfg.swearing = b;
-                    }
-                }
-                ("size", v) => {
-                    if let Some(size) = [Size::Small, Size::Medium, Size::Large]
+            let (key, val) = (key.trim(), val.trim());
+            if seen.contains(&key) {
+                return Err(bad("chave repetida"));
+            }
+            seen.push(key);
+            let flag = || {
+                val.parse::<bool>()
+                    .map_err(|_| bad("esperava true ou false"))
+            };
+            let coordinate = || {
+                val.parse::<i32>()
+                    .ok()
+                    .filter(|n| COORDINATES.contains(n))
+                    .ok_or_else(|| bad("posição fora do limite"))
+            };
+            match key {
+                "x" => cfg.x = Some(coordinate()?),
+                "y" => cfg.y = Some(coordinate()?),
+                "always_on_top" => cfg.always_on_top = flag()?,
+                "sound_enabled" => cfg.sound_enabled = flag()?,
+                "visible" => cfg.visible = flag()?,
+                "trash_mode" => cfg.trash_mode = flag()?,
+                "swearing" => cfg.swearing = flag()?,
+                "size" => {
+                    cfg.size = [Size::Small, Size::Medium, Size::Large]
                         .into_iter()
-                        .find(|s| s.key() == v)
-                    {
-                        cfg.size = size;
-                    }
+                        .find(|s| s.key() == val)
+                        .ok_or_else(|| bad("tamanho desconhecido"))?;
                 }
-                ("behavior", v) => {
-                    if let Some(behavior) = [Behavior::Statue, Behavior::Walker, Behavior::Explorer]
+                "behavior" => {
+                    cfg.behavior = [Behavior::Statue, Behavior::Walker, Behavior::Explorer]
                         .into_iter()
-                        .find(|b| b.key() == v)
-                    {
-                        cfg.behavior = behavior;
-                    }
+                        .find(|b| b.key() == val)
+                        .ok_or_else(|| bad("comportamento desconhecido"))?;
                 }
-                _ => {}
+                _ => return Err(bad("chave desconhecida")),
             }
         }
-        cfg
+        Ok(cfg)
     }
 
     /// Lê a configuração. O segundo valor é um aviso para mostrar ao usuário
     /// quando o arquivo existe mas não pôde ser usado.
     pub fn load() -> (Self, Option<String>) {
         match (config_path_in(DATA_DIR), config_path_in(LEGACY_DATA_DIR)) {
-            (Some(current), Some(legacy)) => Self::load_preferring(&current, &legacy),
+            (Some(current), Some(legacy)) => {
+                remove_stale_temps(&current, Duration::from_secs(24 * 60 * 60));
+                Self::load_preferring(&current, &legacy)
+            }
             _ => (Self::default(), None),
         }
     }
@@ -194,49 +202,61 @@ impl Config {
     /// Lê o arquivo atual; enquanto ele não existir, o da versão antiga, que
     /// nunca é alterado nem apagado.
     fn load_preferring(current: &Path, legacy: &Path) -> (Self, Option<String>) {
-        Self::load_from(if current.exists() { current } else { legacy })
+        // Na dúvida (erro ao consultar) fica com o atual: `load_from` trata o
+        // erro sem gravar por cima.
+        let missing = matches!(current.try_exists(), Ok(false));
+        Self::load_from(if missing { legacy } else { current })
     }
 
     pub fn load_from(path: &Path) -> (Self, Option<String>) {
-        let locked = || Self {
-            locked: true,
-            ..Self::default()
+        let locked = |warning: String| {
+            let cfg = Self {
+                locked: true,
+                ..Self::default()
+            };
+            (cfg, Some(warning))
         };
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
+        let mut bytes = Vec::new();
+        let read = fs::File::open(path)
+            .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes));
+        match read {
+            Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
             Err(e) => {
-                let warning = format!(
+                return locked(format!(
                     "Não foi possível ler a configuração ({e}). O Jorge abriu com o padrão \
                      e não vai gravar por cima do seu arquivo."
-                );
-                return (locked(), Some(warning));
-            }
-        };
-        if let Ok(text) = std::str::from_utf8(&bytes) {
-            // O Bloco de Notas pode gravar com BOM.
-            let text = text.trim_start_matches('\u{feff}');
-            if text.trim().is_empty() || has_known_key(text) {
-                return (Self::parse(text), None);
+                ));
             }
         }
-        let backup = path.with_extension("cfg.invalido");
-        match fs::write(&backup, &bytes) {
-            Ok(()) => {
-                let warning = format!(
-                    "A configuração estava corrompida e o Jorge voltou ao padrão. \
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return locked(format!(
+                "A configuração em {} é grande demais para ser do Jorge. Ele abriu com o \
+                 padrão e não vai gravar por cima dela.",
+                path.display()
+            ));
+        }
+        // O Bloco de Notas pode gravar com BOM.
+        let parsed = std::str::from_utf8(&bytes)
+            .map_err(|_| "não é um arquivo de texto".to_string())
+            .and_then(|text| Self::parse(text.trim_start_matches('\u{feff}')));
+        let reason = match parsed {
+            Ok(cfg) => return (cfg, None),
+            Err(reason) => reason,
+        };
+        match keep_copy(path, &bytes) {
+            Ok(backup) => (
+                Self::default(),
+                Some(format!(
+                    "A configuração é inválida ({reason}) e o Jorge voltou ao padrão. \
                      O arquivo original foi guardado em {}.",
                     backup.display()
-                );
-                (Self::default(), Some(warning))
-            }
-            Err(e) => {
-                let warning = format!(
-                    "A configuração está corrompida e não foi possível guardar uma cópia \
-                     ({e}). O arquivo não será alterado."
-                );
-                (locked(), Some(warning))
-            }
+                )),
+            ),
+            Err(e) => locked(format!(
+                "A configuração é inválida ({reason}) e não foi possível guardar uma cópia \
+                 ({e}). O arquivo não será alterado."
+            )),
         }
     }
 
@@ -270,21 +290,91 @@ impl Config {
     }
 }
 
-fn has_known_key(text: &str) -> bool {
-    const KEYS: [&str; 9] = [
-        "x",
-        "y",
-        "always_on_top",
-        "sound_enabled",
-        "visible",
-        "trash_mode",
-        "swearing",
-        "size",
-        "behavior",
-    ];
-    text.lines()
-        .filter_map(|line| line.split_once('='))
-        .any(|(key, _)| KEYS.contains(&key.trim()))
+/// Guarda `bytes` ao lado de `path` sem sobrescrever cópia anterior. Se uma
+/// igual já existe, devolve essa.
+fn keep_copy(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    for n in 0..MAX_COPIES {
+        let backup = match n {
+            0 => path.with_extension("cfg.invalido"),
+            n => path.with_extension(format!("cfg.invalido.{n}")),
+        };
+        match create_and_write(&backup, bytes) {
+            Ok(()) => return Ok(backup),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if fs::read(&backup).is_ok_and(|old| old == bytes) {
+                    return Ok(backup);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("já há cópias demais guardadas"))
+}
+
+/// Cria um arquivo novo: nunca abre um que já existe, nem segue um link.
+fn create_and_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    if written.is_err() {
+        drop(file);
+        let _ = fs::remove_file(path);
+    }
+    written
+}
+
+/// Grava o conteúdo num temporário novo ao lado de `path`.
+fn write_temp(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let pid = std::process::id();
+    for n in 0..MAX_COPIES {
+        let tmp = path.with_extension(format!("tmp-{pid}-{n}"));
+        match create_and_write(&tmp, bytes) {
+            Ok(()) => return Ok(tmp),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("há temporários demais na pasta"))
+}
+
+/// Apaga temporários que uma queda deixou para trás. Só arquivos com o nome
+/// exato que o Jorge usa e parados há mais de `min_age`.
+fn remove_stale_temps(path: &Path, min_age: Duration) {
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) else {
+        return;
+    };
+    let prefix = format!("{stem}.tmp");
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let ours = |name: &str| match name.strip_prefix(&prefix) {
+        // Atual: `tmp-<pid>-<n>`. Versões anteriores: `tmp.<pid>`.
+        Some(rest) => match rest.split_at_checked(1) {
+            Some(("-", ids)) => ids
+                .split_once('-')
+                .is_some_and(|(pid, n)| digits(pid) && digits(n)),
+            Some((".", pid)) => digits(pid),
+            _ => false,
+        },
+        None => false,
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(ours) {
+            continue;
+        }
+        // `metadata` da entrada não segue link: só arquivo comum sai.
+        let old = entry.metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.modified()
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= min_age))
+        });
+        if old {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -292,18 +382,31 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Não foi possível criar a pasta de configuração: {e}"))?;
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    let written = fs::File::create(&tmp).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
     // No Windows, `rename` substitui o destino de uma vez. Se falhar, o arquivo
     // antigo continua onde estava: ele nunca é apagado antes.
-    let result = written.and_then(|()| fs::rename(&tmp, path));
-    result.map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("Não foi possível salvar a configuração: {e}")
-    })
+    let result = write_temp(path, bytes).and_then(|tmp| {
+        rename_retrying(&tmp, path).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
+    });
+    result.map_err(|e| format!("Não foi possível salvar a configuração: {e}"))
+}
+
+/// `rename` falha enquanto outro programa (antivírus, backup, sincronização)
+/// segura o destino sem permitir a troca. Costuma ser questão de milissegundos,
+/// então tenta de novo antes de incomodar o usuário (no máximo ~300 ms).
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    for attempt in 1..=6 {
+        match fs::rename(from, to) {
+            Err(e) if matches!(e.raw_os_error(), Some(ACCESS_DENIED | SHARING_VIOLATION)) => {
+                std::thread::sleep(std::time::Duration::from_millis(attempt * 15));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
 }
 
 fn config_path_in(dir: &str) -> Option<PathBuf> {
@@ -317,22 +420,87 @@ fn to_wide(s: &str) -> Vec<u16> {
 
 /// Check whether "Iniciar com o Windows" is enabled for the current user.
 pub fn is_startup_enabled() -> bool {
-    run_value_exists(RUN_VALUE_NAME)
+    enabled_in(RUN_KEY_PATH)
+}
+
+/// Enable or disable per-user Windows startup (no admin rights required).
+pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
+    if enabled {
+        write_run_value(RUN_KEY_PATH, RUN_VALUE_NAME, Some(&this_exe()?))
+    } else {
+        write_run_value(RUN_KEY_PATH, RUN_VALUE_NAME, None)
+    }
 }
 
 /// Se a versão antiga iniciava com o Windows, registra esta no lugar. A entrada
 /// antiga só sai depois que a nova foi gravada.
 pub fn migrate_startup() -> Result<(), String> {
-    if !run_value_exists(LEGACY_RUN_VALUE_NAME) {
-        return Ok(());
-    }
-    write_run_value(RUN_VALUE_NAME, true)?;
-    write_run_value(LEGACY_RUN_VALUE_NAME, false)
+    migrate_in(RUN_KEY_PATH, &this_exe()?)
 }
 
-fn run_value_exists(name: &str) -> bool {
+/// Se o executável registrado sumiu (pasta movida ou apagada), registra este.
+pub fn repair_startup() -> Result<(), String> {
+    repair_in(RUN_KEY_PATH, &this_exe()?)
+}
+
+fn this_exe() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| format!("Não foi possível localizar o executável: {e}"))
+}
+
+/// Ligado só se há um texto que o Windows executaria.
+fn enabled_in(key: &str) -> bool {
+    read_run_value(key, RUN_VALUE_NAME).is_some_and(|command| !command.is_empty())
+}
+
+fn migrate_in(key: &str, exe: &Path) -> Result<(), String> {
+    if !run_value_exists(key, LEGACY_RUN_VALUE_NAME) {
+        return Ok(());
+    }
+    write_run_value(key, RUN_VALUE_NAME, Some(exe))?;
+    write_run_value(key, LEGACY_RUN_VALUE_NAME, None)
+}
+
+fn repair_in(key: &str, exe: &Path) -> Result<(), String> {
+    match read_run_value(key, RUN_VALUE_NAME) {
+        Some(command) if needs_repair(&command, |p| !matches!(p.try_exists(), Ok(false))) => {
+            write_run_value(key, RUN_VALUE_NAME, Some(exe))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A entrada de inicialização aponta para um executável que já não existe?
+fn needs_repair(command: &str, exists: impl Fn(&Path) -> bool) -> bool {
+    command
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .is_some_and(|target| !exists(Path::new(target)))
+}
+
+fn read_run_value(key: &str, name: &str) -> Option<String> {
+    let subkey = to_wide(key);
+    let value = to_wide(name);
+    let mut data = [0u16; 1024];
+    let mut size = std::mem::size_of_val(&data) as u32;
+    // `RegGetValueW` garante o terminador e recusa outro tipo de valor.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    let len = data.iter().position(|&c| c == 0)?;
+    (status == 0).then(|| String::from_utf16_lossy(&data[..len]))
+}
+
+fn run_value_exists(key: &str, name: &str) -> bool {
     unsafe {
-        let subkey = to_wide(RUN_KEY_PATH);
+        let subkey = to_wide(key);
         let value = to_wide(name);
         let mut hkey: HKEY = null_mut();
         if RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
@@ -352,45 +520,58 @@ fn run_value_exists(name: &str) -> bool {
     }
 }
 
-/// Enable or disable per-user Windows startup (no admin rights required).
-pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
-    write_run_value(RUN_VALUE_NAME, enabled)
-}
-
-fn write_run_value(name: &str, enabled: bool) -> Result<(), String> {
+fn write_run_value(key: &str, name: &str, exe: Option<&Path>) -> Result<(), String> {
     unsafe {
-        let subkey = to_wide(RUN_KEY_PATH);
+        let subkey = to_wide(key);
         let value = to_wide(name);
         let mut hkey: HKEY = null_mut();
-        let open_err = RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_WRITE, &mut hkey);
+        // Ligar cria a chave que faltar; desligar não cria nada.
+        let open_err = if exe.is_some() {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_WRITE,
+                std::ptr::null(),
+                &mut hkey,
+                null_mut(),
+            )
+        } else {
+            match RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_WRITE, &mut hkey) {
+                // Sem a chave não há o que desligar.
+                ERROR_FILE_NOT_FOUND => return Ok(()),
+                other => other,
+            }
+        };
         if open_err != 0 {
             return Err(format!(
                 "Não foi possível abrir o registro de inicialização do Windows (código {open_err})."
             ));
         }
-        let result = if enabled {
-            match std::env::current_exe() {
-                Ok(exe) => {
-                    let quoted = format!("\"{}\"", exe.display());
-                    let wide = to_wide(&quoted);
-                    let byte_len = (wide.len() * std::mem::size_of::<u16>()) as u32;
-                    let rc = RegSetValueExW(
-                        hkey,
-                        value.as_ptr(),
-                        0,
-                        REG_SZ,
-                        wide.as_ptr() as *const u8,
-                        byte_len,
-                    );
-                    if rc == 0 {
-                        Ok(())
-                    } else {
-                        Err(format!(
-                            "Não foi possível ativar a inicialização automática (código {rc})."
-                        ))
-                    }
-                }
-                Err(e) => Err(format!("Não foi possível localizar o executável: {e}")),
+        let result = if let Some(exe) = exe {
+            // Sem passar por texto: o caminho vai exatamente como é.
+            let quote = u16::from(b'"');
+            let wide: Vec<u16> = std::iter::once(quote)
+                .chain(exe.as_os_str().encode_wide())
+                .chain([quote, 0])
+                .collect();
+            let byte_len = (wide.len() * std::mem::size_of::<u16>()) as u32;
+            let rc = RegSetValueExW(
+                hkey,
+                value.as_ptr(),
+                0,
+                REG_SZ,
+                wide.as_ptr() as *const u8,
+                byte_len,
+            );
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Não foi possível ativar a inicialização automática (código {rc})."
+                ))
             }
         } else {
             let rc = RegDeleteValueW(hkey, value.as_ptr());
@@ -437,6 +618,120 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_holding_the_file_does_not_fail_the_save() {
+        // Antivírus, backup e sincronização abrem o arquivo sem permitir que
+        // ele seja substituído, mas soltam logo.
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("reader");
+        let path = dir.0.join("config.cfg");
+        let mut cfg = Config::default();
+        cfg.commit_to(&path, |c| c.x = Some(1)).unwrap();
+        const SHARE_READ_WRITE: u32 = 3;
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ_WRITE)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(reader);
+        });
+        let saved = cfg.commit_to(&path, |c| c.x = Some(2));
+        release.join().unwrap();
+        saved.unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("x=2"));
+    }
+
+    /// Carrega `raw` e devolve a configuração, o aviso e a pasta usada.
+    fn load_raw(name: &str, raw: &[u8]) -> (Config, Option<String>, TempDir) {
+        let dir = TempDir::new(name);
+        let path = dir.0.join("config.cfg");
+        fs::write(&path, raw).unwrap();
+        let (cfg, warning) = Config::load_from(&path);
+        (cfg, warning, dir)
+    }
+
+    #[test]
+    fn a_partly_valid_file_is_rejected_whole_and_preserved() {
+        for (i, raw) in [
+            "x=10\nsound_enabled=sim\n",
+            "trash_mode=true\nsize=enorme\n",
+            "behavior=voador\n",
+            "x=abc\n",
+            "x=2000000000\n",
+            "y=-40000\n",
+            "x=1\nx=2\n",
+            "x=1\nvolume=9\n",
+            "x=1\nlixo sem igual\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (mut cfg, warning, dir) = load_raw(&format!("strict{i}"), raw.as_bytes());
+            assert!(warning.is_some(), "aceitou {raw:?}");
+            assert_eq!(cfg, Config::default(), "aproveitou parte de {raw:?}");
+            let path = dir.0.join("config.cfg");
+            // A próxima gravação não pode apagar o que o usuário tinha.
+            cfg.commit_to(&path, |c| c.x = Some(5)).unwrap();
+            let backup = fs::read_to_string(dir.0.join("config.cfg.invalido")).unwrap();
+            assert_eq!(&backup, raw);
+            assert_eq!(Config::load_from(&path).0.x, Some(5));
+        }
+    }
+
+    #[test]
+    fn a_valid_file_with_comments_and_missing_keys_loads_quietly() {
+        for (i, raw) in ["", "  \n", "# oi\n\nx=-1920\r\n y = 32767 \n"]
+            .iter()
+            .enumerate()
+        {
+            let (_, warning, _dir) = load_raw(&format!("quiet{i}"), raw.as_bytes());
+            assert_eq!(warning, None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn an_oversized_file_is_left_alone() {
+        let raw = "x=1\n".to_string() + &"#".repeat(70_000);
+        let (mut cfg, warning, dir) = load_raw("huge", raw.as_bytes());
+        assert!(warning.is_some() && cfg.locked);
+        let path = dir.0.join("config.cfg");
+        assert!(cfg.commit_to(&path, |_| {}).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+    }
+
+    #[test]
+    fn a_second_corruption_does_not_erase_the_first_backup() {
+        let (_, _, dir) = load_raw("backups", b"primeiro");
+        let path = dir.0.join("config.cfg");
+        // Abrir de novo com o mesmo conteúdo não acumula cópias.
+        Config::load_from(&path);
+        fs::write(&path, b"segundo").unwrap();
+        Config::load_from(&path);
+        let read = |name| fs::read(dir.0.join(name)).unwrap();
+        assert_eq!(read("config.cfg.invalido"), b"primeiro");
+        assert_eq!(read("config.cfg.invalido.1"), b"segundo");
+        assert!(!dir.0.join("config.cfg.invalido.2").exists());
+    }
+
+    #[test]
+    fn saving_never_touches_a_temporary_file_it_did_not_create() {
+        let dir = TempDir::new("collide");
+        let path = dir.0.join("config.cfg");
+        let pid = std::process::id();
+        let others = [format!("config.tmp.{pid}"), format!("config.tmp-{pid}-0")];
+        for name in &others {
+            fs::write(dir.0.join(name), "de outro").unwrap();
+        }
+        let mut cfg = Config::default();
+        cfg.commit_to(&path, |c| c.x = Some(3)).unwrap();
+        for name in &others {
+            assert_eq!(fs::read_to_string(dir.0.join(name)).unwrap(), "de outro");
+        }
+        assert_eq!(Config::load_from(&path).0.x, Some(3));
+    }
+
+    #[test]
     fn round_trip_commit_to_disk() {
         let dir = TempDir::new("commit");
         let path = dir.0.join("config.cfg");
@@ -469,14 +764,14 @@ mod tests {
 
     #[test]
     fn size_round_trips_and_defaults_to_medium() {
-        assert_eq!(Config::parse("").size, Size::Medium);
-        assert_eq!(Config::parse("size=enorme").size, Size::Medium);
+        assert_eq!(Config::parse("").unwrap().size, Size::Medium);
+        assert!(Config::parse("size=enorme").is_err());
         for size in [Size::Small, Size::Medium, Size::Large] {
             let cfg = Config {
                 size,
                 ..Config::default()
             };
-            assert_eq!(Config::parse(&cfg.serialize()).size, size);
+            assert_eq!(Config::parse(&cfg.serialize()).unwrap().size, size);
         }
     }
 
@@ -554,12 +849,12 @@ mod tests {
 
     #[test]
     fn swearing_is_off_until_asked_and_round_trips() {
-        assert!(!Config::parse("trash_mode=true\n").swearing);
+        assert!(!Config::parse("trash_mode=true\n").unwrap().swearing);
         let cfg = Config {
             swearing: true,
             ..Config::default()
         };
-        assert!(Config::parse(&cfg.serialize()).swearing);
+        assert!(Config::parse(&cfg.serialize()).unwrap().swearing);
     }
 
     #[test]
@@ -569,17 +864,344 @@ mod tests {
                 behavior,
                 ..Config::default()
             };
-            assert_eq!(Config::parse(&cfg.serialize()).behavior, behavior);
+            assert_eq!(Config::parse(&cfg.serialize()).unwrap().behavior, behavior);
         }
     }
 
     #[test]
-    fn parse_ignores_unknown_and_invalid_lines() {
-        let raw = "# comment\nfoo=bar\nx=notanint\nalways_on_top=false\ntrash_mode=true\n";
-        let cfg = Config::parse(raw);
-        assert_eq!(cfg.x, None);
-        assert!(!cfg.always_on_top);
-        assert!(cfg.trash_mode);
-        assert!(!cfg.sound_enabled);
+    fn a_startup_entry_is_repaired_only_when_its_target_is_gone() {
+        let here = |p: &Path| p == Path::new(r"C:\Jorge\jorge.exe");
+        assert!(!needs_repair("\"C:\\Jorge\\jorge.exe\"", here));
+        assert!(needs_repair("\"C:\\antigo\\jorge.exe\"", here));
+        // Formato que o Jorge não grava: não é nosso para reescrever.
+        assert!(!needs_repair("C:\\antigo\\jorge.exe --x", here));
+        assert!(!needs_repair("", here));
+    }
+
+    #[test]
+    fn only_leftovers_with_our_exact_name_are_removed() {
+        let dir = TempDir::new("stale");
+        let path = dir.0.join("config.cfg");
+        let ours = ["config.tmp-123-0", "config.tmp.456"];
+        let others = [
+            "config.cfg",
+            "config.cfg.invalido",
+            "config.tmp-abc-0",
+            "config.tmp-1-2.bak",
+            "config.tmp.",
+            "notas.tmp.1",
+        ];
+        for name in ours.iter().chain(&others) {
+            fs::write(dir.0.join(name), "x").unwrap();
+        }
+        let left = |name: &&str| dir.0.join(name).exists();
+        remove_stale_temps(&path, Duration::from_secs(3600));
+        assert!(ours.iter().all(left), "recente não é abandonado");
+        remove_stale_temps(&path, Duration::ZERO);
+        assert!(!ours.iter().any(left), "sobrou temporário nosso");
+        assert!(others.iter().all(left), "apagou o que não era dele");
+    }
+}
+
+/// Integração com o Registro de verdade, sempre numa chave própria de teste:
+/// a chave `Run` do usuário nunca é tocada.
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+    use windows_sys::Win32::System::Registry::{
+        RegDeleteTreeW, REG_DWORD, REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_ANY,
+    };
+
+    struct TestKey(String);
+
+    /// Nome, tipo e bytes de um valor.
+    type Saved = (&'static str, Option<(u32, Vec<u8>)>);
+
+    impl TestKey {
+        /// Só o nome: a chave ainda não existe.
+        fn absent(tag: &str) -> Self {
+            let path = format!("Software\\JorgeTheDuckTeste-{}-{tag}", std::process::id());
+            let key = Self(path);
+            key.delete();
+            key
+        }
+
+        fn new(tag: &str) -> Self {
+            let key = Self::absent(tag);
+            key.create(std::ptr::null());
+            key
+        }
+
+        fn create(&self, security: *const windows_sys::Win32::Security::SECURITY_ATTRIBUTES) {
+            let path = to_wide(&self.0);
+            let mut hkey: HKEY = null_mut();
+            let rc = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    path.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    KEY_WRITE,
+                    security,
+                    &mut hkey,
+                    null_mut(),
+                )
+            };
+            assert_eq!(rc, 0, "criar {}", self.0);
+            unsafe { RegCloseKey(hkey) };
+        }
+
+        fn delete(&self) {
+            unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, to_wide(&self.0).as_ptr()) };
+        }
+
+        fn set(&self, name: &str, kind: u32, data: &[u8]) {
+            let mut hkey: HKEY = null_mut();
+            unsafe {
+                let path = to_wide(&self.0);
+                assert_eq!(
+                    RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_WRITE, &mut hkey),
+                    0
+                );
+                let value = to_wide(name);
+                let len = data.len() as u32;
+                assert_eq!(
+                    RegSetValueExW(hkey, value.as_ptr(), 0, kind, data.as_ptr(), len),
+                    0
+                );
+                RegCloseKey(hkey);
+            }
+        }
+
+        fn set_text(&self, name: &str, kind: u32, text: &str) {
+            let data: Vec<u8> = to_wide(text).iter().flat_map(|c| c.to_le_bytes()).collect();
+            self.set(name, kind, &data);
+        }
+
+        /// Tipo e bytes crus do valor, sem expandir variáveis.
+        fn get(&self, name: &str) -> Option<(u32, Vec<u8>)> {
+            let (path, value) = (to_wide(&self.0), to_wide(name));
+            let mut data = vec![0u8; 4096];
+            let (mut kind, mut size) = (0, data.len() as u32);
+            let rc = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    path.as_ptr(),
+                    value.as_ptr(),
+                    RRF_RT_ANY | RRF_NOEXPAND,
+                    &mut kind,
+                    data.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+            data.truncate(size as usize);
+            (rc == 0).then_some((kind, data))
+        }
+
+        fn text(&self, name: &str) -> Option<String> {
+            read_run_value(&self.0, name)
+        }
+
+        /// Entradas de outros programas, que têm de sair ilesas.
+        fn add_neighbours(&self) -> Vec<Saved> {
+            self.set_text("OutroApp", REG_SZ, r"C:\Sumiu\outro.exe --silent");
+            self.set_text("ComVariavel", REG_EXPAND_SZ, r"%ProgramFiles%\x\y.exe");
+            self.set("Numero", REG_DWORD, &7u32.to_le_bytes());
+            ["OutroApp", "ComVariavel", "Numero"]
+                .map(|n| (n, self.get(n)))
+                .to_vec()
+        }
+
+        fn assert_untouched(&self, before: &[Saved]) {
+            for (name, value) in before {
+                assert!(
+                    value.is_some() && &self.get(name) == value,
+                    "mexeu em {name}"
+                );
+            }
+        }
+    }
+
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            self.delete();
+        }
+    }
+
+    const EXE: &str = r"C:\Pasta com espaço\Jorge the Duck\jorge-the-duck.exe";
+
+    fn quoted(exe: &str) -> String {
+        format!("\"{exe}\"")
+    }
+
+    #[test]
+    fn enabling_writes_one_quoted_string_value() {
+        let key = TestKey::new("on");
+        assert!(!enabled_in(&key.0));
+        write_run_value(&key.0, RUN_VALUE_NAME, Some(Path::new(EXE))).unwrap();
+        let (kind, data) = key.get(RUN_VALUE_NAME).unwrap();
+        assert_eq!(kind, REG_SZ);
+        let expected: Vec<u8> = to_wide(&quoted(EXE))
+            .iter()
+            .flat_map(|c| c.to_le_bytes())
+            .collect();
+        assert_eq!(data, expected);
+        assert!(enabled_in(&key.0));
+    }
+
+    #[test]
+    fn disabling_removes_only_our_value() {
+        let key = TestKey::new("off");
+        let neighbours = key.add_neighbours();
+        write_run_value(&key.0, RUN_VALUE_NAME, Some(Path::new(EXE))).unwrap();
+        for _ in 0..2 {
+            write_run_value(&key.0, RUN_VALUE_NAME, None).unwrap();
+            assert_eq!(key.get(RUN_VALUE_NAME), None);
+        }
+        key.assert_untouched(&neighbours);
+    }
+
+    #[test]
+    fn the_old_entry_becomes_ours_and_neighbours_stay() {
+        let key = TestKey::new("migrate");
+        let neighbours = key.add_neighbours();
+        migrate_in(&key.0, Path::new(EXE)).unwrap();
+        assert_eq!(
+            key.get(RUN_VALUE_NAME),
+            None,
+            "sem entrada antiga, nada muda"
+        );
+        key.set_text(LEGACY_RUN_VALUE_NAME, REG_SZ, r#""C:\velho\duck.exe""#);
+        migrate_in(&key.0, Path::new(EXE)).unwrap();
+        assert_eq!(key.text(RUN_VALUE_NAME), Some(quoted(EXE)));
+        assert_eq!(key.get(LEGACY_RUN_VALUE_NAME), None);
+        key.assert_untouched(&neighbours);
+    }
+
+    #[test]
+    fn repair_rewrites_only_our_entry_with_a_missing_target() {
+        let key = TestKey::new("repair");
+        let neighbours = key.add_neighbours();
+        let new = Path::new(EXE);
+        repair_in(&key.0, new).unwrap();
+        assert_eq!(
+            key.get(RUN_VALUE_NAME),
+            None,
+            "desligado continua desligado"
+        );
+
+        let existing = quoted(&std::env::current_exe().unwrap().display().to_string());
+        key.set_text(RUN_VALUE_NAME, REG_SZ, &existing);
+        repair_in(&key.0, new).unwrap();
+        assert_eq!(
+            key.text(RUN_VALUE_NAME),
+            Some(existing),
+            "outra cópia válida fica"
+        );
+
+        key.set_text(RUN_VALUE_NAME, REG_SZ, r#""C:\apagado\jorge.exe""#);
+        repair_in(&key.0, new).unwrap();
+        assert_eq!(key.text(RUN_VALUE_NAME), Some(quoted(EXE)));
+        key.assert_untouched(&neighbours);
+    }
+
+    #[test]
+    fn a_value_windows_would_not_run_does_not_count_as_enabled() {
+        let key = TestKey::new("kind");
+        key.set(RUN_VALUE_NAME, REG_DWORD, &1u32.to_le_bytes());
+        assert!(!enabled_in(&key.0));
+    }
+
+    #[test]
+    fn enabling_works_on_a_profile_without_the_run_key() {
+        let key = TestKey::absent("nokey");
+        write_run_value(&key.0, RUN_VALUE_NAME, None).unwrap();
+        write_run_value(&key.0, RUN_VALUE_NAME, Some(Path::new(EXE))).unwrap();
+        assert_eq!(key.text(RUN_VALUE_NAME), Some(quoted(EXE)));
+    }
+
+    #[test]
+    fn a_denied_write_is_reported_and_changes_nothing() {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+        let key = TestKey::absent("denied");
+        // Todos só leem (e apagam, para a limpeza): gravar valor é negado.
+        let sddl = to_wide("D:P(A;;KRSD;;;WD)");
+        let mut descriptor = null_mut();
+        unsafe {
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    null_mut(),
+                ),
+                0
+            );
+            key.create(&SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            });
+            LocalFree(descriptor);
+        }
+        for exe in [Some(Path::new(EXE)), None] {
+            let err = write_run_value(&key.0, RUN_VALUE_NAME, exe).unwrap_err();
+            assert!(err.contains("código 5"), "{err}");
+        }
+        assert_eq!(key.get(RUN_VALUE_NAME), None);
+        assert!(!enabled_in(&key.0));
+    }
+
+    /// O texto gravado, entregue ao Windows como linha de comando (como no
+    /// login, a partir de System32), abre o executável certo.
+    #[test]
+    fn the_stored_command_launches_from_a_path_with_spaces() {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessW, GetExitCodeProcess, WaitForSingleObject, PROCESS_INFORMATION,
+            STARTUPINFOW,
+        };
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let dir = std::env::temp_dir().join(format!("Jorge com espaço {}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("jorge teste.exe");
+        // Um programa do sistema que sai sozinho com código 0.
+        fs::copy(system.join("whoami.exe"), &exe).unwrap();
+        let key = TestKey::new("launch");
+        write_run_value(&key.0, RUN_VALUE_NAME, Some(&exe)).unwrap();
+        let mut command = to_wide(&key.text(RUN_VALUE_NAME).unwrap());
+        let cwd = to_wide(&system.display().to_string());
+        let code = unsafe {
+            let mut startup: STARTUPINFOW = std::mem::zeroed();
+            startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+            let mut process: PROCESS_INFORMATION = std::mem::zeroed();
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let ok = CreateProcessW(
+                std::ptr::null(),
+                command.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                CREATE_NO_WINDOW,
+                std::ptr::null(),
+                cwd.as_ptr(),
+                &startup,
+                &mut process,
+            );
+            assert_ne!(ok, 0, "o Windows não abriu o comando");
+            WaitForSingleObject(process.hProcess, 10_000);
+            let mut code = u32::MAX;
+            GetExitCodeProcess(process.hProcess, &mut code);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            code
+        };
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(code, 0);
     }
 }

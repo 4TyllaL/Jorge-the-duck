@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod a11y;
 mod audio;
 mod bubble;
 mod config;
@@ -9,6 +10,7 @@ mod duck;
 mod flyout;
 mod gfx;
 mod input;
+mod instance;
 mod menu;
 mod physics;
 mod roam;

@@ -12,11 +12,8 @@ use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::time::Instant;
 
-use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
-};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -46,6 +43,7 @@ use crate::duck::{DuckMood, DuckState};
 use crate::flyout;
 use crate::gfx::Canvas;
 use crate::input::{InputState, MoveAction, PointerMode, ReleaseAction, BASE_DRAG_THRESHOLD_PX};
+use crate::instance::{self, Instance};
 use crate::menu;
 use crate::physics::{DuckPhysics, StepCtx};
 use crate::roam::{self, Roam};
@@ -430,19 +428,19 @@ impl AppState {
 
 pub fn run() {
     unsafe {
-        // Nome antigo de propósito: a versão anterior e esta não rodam juntas.
-        let mutex_name = w("Local\\DuckDebuggingSingleInstance");
-        let mutex = CreateMutexW(null(), 0, mutex_name.as_ptr());
-        if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
-            if !mutex.is_null() {
-                ReleaseMutex(mutex);
+        let _instance = match instance::acquire(instance::INSTANCE_NAME) {
+            Instance::Only(lock) => lock,
+            Instance::AlreadyRunning => return,
+            Instance::Failed(code) => {
+                let text = format!("Não foi possível iniciar o Jorge (código {code}).");
+                win::warn_user(null_mut(), &text);
+                return;
             }
-            return;
-        }
+        };
 
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-        if let Err(err) = config::migrate_startup() {
+        if let Err(err) = config::migrate_startup().and_then(|()| config::repair_startup()) {
             win::warn_user(null_mut(), &err);
         }
 
@@ -504,7 +502,6 @@ pub fn run() {
             null(),
         );
         if hwnd.is_null() {
-            ReleaseMutex(mutex);
             return;
         }
 
@@ -565,8 +562,6 @@ pub fn run() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-
-        ReleaseMutex(mutex);
     }
 }
 
@@ -643,6 +638,12 @@ unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>, keyboard: 
             GetDpiForWindow(hwnd),
         );
     }
+}
+
+/// O comando de um `WM_COMMAND` recebido pela janela. Qualquer programa do
+/// usuário pode mandar mensagens: só passa exatamente o que o painel envia.
+fn command_id(wparam: usize, lparam: isize) -> Option<usize> {
+    (lparam == 0 && (IDM_TALK..=IDM_SWEAR).contains(&wparam)).then_some(wparam)
 }
 
 unsafe fn handle_command(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>, id: usize) {
@@ -1120,7 +1121,9 @@ unsafe extern "system" fn wnd_proc(
                 return 0;
             }
             WM_COMMAND => {
-                handle_command(hwnd, &state_rc, wparam & 0xFFFF);
+                if let Some(id) = command_id(wparam, lparam) {
+                    handle_command(hwnd, &state_rc, id);
+                }
                 return 0;
             }
             WM_TIMER => {
@@ -1306,4 +1309,21 @@ unsafe extern "system" fn wnd_proc(
     }
 
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_menu_ids_sent_plainly_are_commands() {
+        assert_eq!(command_id(IDM_TALK, 0), Some(IDM_TALK));
+        assert_eq!(command_id(IDM_SWEAR, 0), Some(IDM_SWEAR));
+        assert_eq!(command_id(0, 0), None);
+        assert_eq!(command_id(IDM_TALK - 1, 0), None);
+        assert_eq!(command_id(IDM_SWEAR + 1, 0), None);
+        // Bits extras não podem ser descartados e virar "Sair".
+        assert_eq!(command_id(0x1_0000 | IDM_QUIT, 0), None);
+        assert_eq!(command_id(IDM_QUIT, 0x1234), None);
+    }
 }
