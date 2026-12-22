@@ -39,17 +39,17 @@
 
 ### Planos de carreira
 
-- **Estátua** (o Stanley): não sai do lugar. Faz o mínimo, muito bem feito.
-- **Passeador** (o Jim): dá uma volta, olha em volta, volta para a mesa.
-- **Explorador** (o Michael): está em todo lugar, ninguém pediu.
+- **Estátua:** não sai do lugar. Faz o mínimo, muito bem feito.
+- **Passeador:** dá uma volta, olha em volta, volta para a mesa.
+- **Explorador:** está em todo lugar, ninguém pediu.
 
 ---
 
-## 🔥 Modo Trash (a festa que a Angela não aprovou)
+## 🔥 Modo Trash (não aprovado pelo RH)
 
 Ligue no painel e Jorge perde o filtro, piorando conforme você o irrita.
 
-Ligue **Palavrões** e ele perde o emprego. Vem desligado, porque o Toby insistiu. O modo normal continua limpo e não há ofensa a grupo nenhum, só raiva sincera contra o seu código.
+Ligue **Palavrões** e ele perde o emprego. Vem desligado, porque o RH insistiu. O modo normal continua limpo e não há ofensa a grupo nenhum, só raiva sincera contra o seu código.
 
 > **JORGE** *(depois do quinto aperto)*
 > "EU VOU PEDIR DEMISSÃO."
@@ -65,20 +65,21 @@ Precisa de Windows 64 bits e [Rust](https://rustup.rs).
 cargo build --release
 ```
 
-O executável sai em `target\release\jorge-the-duck.exe`. Abra e ele já está trabalhando, o que é mais do que dá para dizer do Kevin.
+O executável sai em `target\release\jorge-the-duck.exe`. Abra e ele já está trabalhando, o que é mais do que dá para dizer de muita gente na segunda-feira.
 
 **Botão direito** no pato ou no ícone da bandeja abre o painel: tamanho (Pequeno, Médio, Grande), comportamento, Modo Trash, Palavrões, som (desligado por padrão), sempre no topo, mostrar e iniciar com o Windows.
 
 ---
 
-## 🕵️ Relatório de segurança (conduzido por um assistente *do* gerente regional)
+## 🕵️ Relatório de segurança (conduzido pelo estagiário)
 
 - Não usa a rede.
 - Não lê o que você digita. Só percebe **se** há atividade, para não andar enquanto você escreve.
 - Não grava as respostas do Modo Debug.
 - A única coisa salva é a configuração, em `%APPDATA%\JorgeTheDuck\config.cfg`.
 
-> **FALSO.** Patos não precisam de auditoria. **FATO:** ele passou mesmo assim.
+> **JORGE**
+> "Patos não precisam de auditoria. Passei mesmo assim."
 
 Quem vem da versão antiga (`DuckDebugging`) mantém posição e preferências.
 
@@ -106,12 +107,9 @@ src/
 
 ---
 
-## 🏆 Dundies
+## 🏆 Premiação de fim de ano
 
 - **Melhor ouvinte:** Jorge.
 - **Funcionário que mais caiu da mesa:** Jorge.
 - **Menos útil que pareceu:** ninguém. Era você que sabia a resposta o tempo todo.
 
----
-
-<sub>Paródia feita com carinho por fãs de <em>The Office</em>. Sem vínculo com a série, seus produtores ou a emissora.</sub>
