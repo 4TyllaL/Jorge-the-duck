@@ -48,7 +48,7 @@ use crate::gfx::Canvas;
 use crate::input::{InputState, MoveAction, PointerMode, ReleaseAction, BASE_DRAG_THRESHOLD_PX};
 use crate::menu;
 use crate::physics::{DuckPhysics, StepCtx};
-use crate::roam::Roam;
+use crate::roam::{self, Roam};
 use crate::sprite::{self, Face, Pose, SPRITE_H, SPRITE_W};
 use crate::system;
 use crate::tray::{Tray, WM_TRAY};
@@ -134,7 +134,6 @@ struct AppState {
     roam: Roam,
     last_roam_tick: Instant,
     /// Cursor no último passo, para saber se o usuário está digitando.
-    roam_cursor: POINT,
     /// O próximo pouso é onde o usuário deixou o pato (salva o lugar).
     save_on_settle: bool,
     /// Foi jogado longe: depois de cair, volta andando.
@@ -328,15 +327,17 @@ impl AppState {
             return 250;
         }
 
-        // Atividade sem o cursor sair do lugar = digitando. Mexer a janela nessa
-        // hora faria o Windows mostrar de novo o ponteiro escondido.
-        let cursor = system::cursor();
-        let cursor_still = cursor.x == self.roam_cursor.x && cursor.y == self.roam_cursor.y;
-        self.roam_cursor = cursor;
-        let typing = cursor_still && system::idle_ms() < 1500;
-
         let mut rc: RECT = std::mem::zeroed();
         GetWindowRect(hwnd, &mut rc);
+        // Só o corpo: a janela tem uma margem transparente em volta.
+        let cursor = system::cursor();
+        let side = (EDGE_LOG_X * self.pixel_scale) as i32;
+        let top = (EDGE_LOG_Y * self.pixel_scale) as i32;
+        let held = roam::cursor_on_duck(
+            (cursor.x, cursor.y),
+            (rc.left + side, rc.top + top, rc.right - side, rc.bottom),
+        );
+
         let bounds = system::bounds_at(POINT {
             x: (rc.left + rc.right) / 2,
             y: (rc.top + rc.bottom) / 2,
@@ -357,7 +358,7 @@ impl AppState {
             max_x,
             self.config.behavior,
             self.pixel_scale as f32 / 4.0,
-            !typing,
+            !held,
         );
         self.physics.set_position(x, rc.top as f32);
         if x.round() as i32 != rc.left {
@@ -535,7 +536,6 @@ pub fn run() {
             hidden_for_fullscreen: false,
             roam: Roam::new(x as f32, std::process::id()),
             last_roam_tick: now,
-            roam_cursor: POINT { x: 0, y: 0 },
             save_on_settle: true,
             return_after_fall: false,
             tray_right_click: false,

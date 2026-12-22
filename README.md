@@ -78,7 +78,7 @@ O executável sai em `target\release\jorge-the-duck.exe`. Abra e ele já está t
 ## 🕵️ Relatório de segurança (conduzido pelo estagiário)
 
 - Não usa a rede e não envia nada.
-- Não lê o que você digita. Só percebe **há quanto tempo** não há atividade, para não andar enquanto você escreve.
+- Não lê o que você digita. Nem sabe se você está digitando.
 - Olha a posição do mouse e se há um programa em tela cheia, para saber onde e quando aparecer.
 - O Modo Debug não tem campo de resposta: não há o que gravar.
 - Grava a configuração em `%APPDATA%\JorgeTheDuck\config.cfg`. Se ela estiver corrompida, guarda uma cópia `config.cfg.invalido` e avisa.

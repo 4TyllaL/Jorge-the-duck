@@ -28,6 +28,13 @@ enum Then {
     LookAndReturn,
 }
 
+/// O ponteiro está em cima do corpo (`esquerda, topo, direita, base`)? Só aí o
+/// passeio espera: digitar ou clicar em outro lugar não o segura.
+pub fn cursor_on_duck(cursor: (i32, i32), body: (i32, i32, i32, i32)) -> bool {
+    let (x, y) = cursor;
+    x >= body.0 && x < body.2 && y >= body.1 && y < body.3
+}
+
 #[derive(Debug, Clone)]
 pub struct Roam {
     act: Act,
@@ -150,7 +157,7 @@ impl Roam {
     }
 
     /// Avança `dt` segundos com o pato em `x` e devolve o novo `x`.
-    /// `can_walk = false` (usuário digitando) segura os passos.
+    /// `can_walk = false` (ponteiro em cima dele) segura os passos.
     #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
@@ -228,19 +235,19 @@ impl Roam {
         match self.act {
             Act::Rest { .. } => None,
             Act::Walk { .. } => {
-                let pose = if !self.moving {
-                    Pose::Stand
-                } else if ((self.clock / STEP_SECS) as u32).is_multiple_of(2) {
-                    Pose::WalkA
-                } else {
-                    Pose::WalkB
+                // Parado no meio do caminho (ponteiro nele), olha de frente.
+                let first = ((self.clock / STEP_SECS) as u32).is_multiple_of(2);
+                let pose = match (self.moving, self.facing < 0.0, first) {
+                    (false, _, _) => Pose::Stand,
+                    (true, false, true) => Pose::WalkA,
+                    (true, false, false) => Pose::WalkB,
+                    (true, true, true) => Pose::WalkLeftA,
+                    (true, true, false) => Pose::WalkLeftB,
                 };
                 let face = if self.cross {
                     Face::Angry
-                } else if self.facing < 0.0 {
-                    Face::LookLeft
                 } else {
-                    Face::LookRight
+                    Face::Normal
                 };
                 Some((pose, Some(face)))
             }
@@ -320,7 +327,16 @@ mod tests {
     }
 
     #[test]
-    fn typing_holds_the_steps() {
+    fn only_a_pointer_on_the_duck_holds_it() {
+        let body = (100, 200, 164, 264);
+        assert!(cursor_on_duck((130, 230), body));
+        assert!(!cursor_on_duck((99, 230), body));
+        assert!(!cursor_on_duck((164, 230), body));
+        assert!(!cursor_on_duck((900, 40), body));
+    }
+
+    #[test]
+    fn held_still_it_does_not_step() {
         let mut r = Roam::new(100.0, 1);
         r.go_home();
         assert_eq!(
@@ -348,6 +364,18 @@ mod tests {
         assert_eq!(r.look().unwrap().1, Some(Face::Angry));
         let (_, _, x) = run(&mut r, 900.0, Behavior::Walker, 19.0);
         assert_eq!(x, 100.0);
+    }
+
+    #[test]
+    fn it_turns_to_the_side_it_walks() {
+        let step = |home: f32| {
+            let mut r = Roam::new(home, 1);
+            r.go_home();
+            r.tick(0.05, 500.0, MIN, MAX, Behavior::Walker, 1.0, true);
+            r.look().unwrap().0
+        };
+        assert!(matches!(step(900.0), Pose::WalkA | Pose::WalkB));
+        assert!(matches!(step(100.0), Pose::WalkLeftA | Pose::WalkLeftB));
     }
 
     #[test]

@@ -7,8 +7,6 @@ use windows_sys::Win32::Foundation::POINT;
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows_sys::Win32::System::SystemInformation::GetTickCount;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUERY_USER_NOTIFICATION_STATE, QUNS_BUSY, QUNS_PRESENTATION_MODE,
     QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -50,18 +48,6 @@ pub unsafe fn cursor() -> POINT {
     let mut p = POINT { x: 0, y: 0 };
     GetCursorPos(&mut p);
     p
-}
-
-/// Há quanto tempo não há teclado nem mouse (só o "quando", nunca as teclas).
-pub unsafe fn idle_ms() -> u32 {
-    let mut info = LASTINPUTINFO {
-        cbSize: size_of::<LASTINPUTINFO>() as u32,
-        dwTime: 0,
-    };
-    if GetLastInputInfo(&mut info) == 0 {
-        return u32::MAX;
-    }
-    GetTickCount().wrapping_sub(info.dwTime)
 }
 
 /// Jogo, vídeo em tela cheia ou apresentação: hora de sair da frente.

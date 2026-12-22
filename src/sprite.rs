@@ -200,6 +200,8 @@ pub enum Pose {
     Land,
     WalkA,
     WalkB,
+    WalkLeftA,
+    WalkLeftB,
     SleepA,
     SleepB,
 }
@@ -252,6 +254,43 @@ const PRESS2_ROWS: [&str; SPRITE_H] = [
     ".....GGGGGGGGGGGGGGGGGGGGGGGGGG.....", // 30
     "....................................", // 31
 ];
+
+/// De perfil, andando para a direita; a esquerda é o espelho.
+const SIDE_ROWS: [&str; SPRITE_H] = [
+    "....................................", // 00
+    "....................................", // 01
+    ".................OOOOOOOO...........", // 02
+    "................OHHHHHYYYO..........", // 03
+    "...............OHHHHHHHYYYO.........", // 04
+    "..............OHHHHHHHHHYYYO........", // 05
+    ".............OYYHHHHHHYYYYYYO.......", // 06
+    ".............OYYYYYYYYWEYYYYO.......", // 07
+    ".............OYYYYYYYYEEYYYYO.......", // 08
+    ".............OYYYYYYYYEEYYYYO.......", // 09
+    ".............OYYYYYYYYYYYYOOOOO.....", // 10
+    ".............OYYYYYYYYYYYYOTTTTOO...", // 11
+    ".............OYYYYYYYPPYYYOBBBBBBO..", // 12
+    "..............OYYYYYYYYYYYObbbbbOO..", // 13
+    "....OO........OYYYYYYYYYYYOOOOOO....", // 14
+    "....OYOO..OOOOYYYYYYYYYYYYYO........", // 15
+    "....OYYYOOYYYYYSSSSSSSSSSSYO........", // 16
+    ".....OYYYYYYYYYYYYYYYYYYYYYO........", // 17
+    ".....OYYYYYYYYYYYYYYYYYYYYYYO.......", // 18
+    ".....OYYYYYYYYYYYYYYYYYYYYYYYO......", // 19
+    ".....OYYYYYYYYYYYYYYYYYYYYYYYO......", // 20
+    ".....OYYYYDYYYYYYYYYYDYYYYYYYO......", // 21
+    "......OYYYDDSSSSSSSSDDYYYYYYO.......", // 22
+    "......OOYYYYDDDDDDDDYYYYYYYOO.......", // 23
+    "........OSSSSSSSSSSSSSSSSSO.........", // 24
+    ".........OOODDDDDDDDDDDOOO..........", // 25
+    "............OOOOOOOOOOO.............", // 26
+    "....................................", // 27
+    "....................................", // 28
+    "....................................", // 29
+    "....................................", // 30
+    "....................................", // 31
+];
+const FOOT_SIDE: [&str; 4] = ["OBBO..", "OBBBBO", "ObbbbO", "OOOOOO"];
 
 const FOOT_LONG: [&str; 5] = [".OBBO.", ".OBBO.", "OBBBBO", "ObBbBO", "OOOOOO"];
 const FOOT_SHORT: [&str; 4] = [".OBBO.", "OBBBBO", "ObBbBO", "OOOOOO"];
@@ -372,6 +411,33 @@ fn wings_up(g: &mut Grid, y: usize) {
     }
 }
 
+/// Perfil virado para a direita: passada aberta (`wide`) ou pés juntos.
+fn walking(wide: bool, face: Face) -> Grid {
+    let mut g = parse_rows(&SIDE_ROWS);
+    // Só o que se vê de lado: olho fechado e sobrancelha.
+    match face {
+        Face::Blink => {
+            g[7..=9].iter_mut().for_each(|row| row[22..=23].fill(b'Y'));
+            g[8][22] = b'O';
+            g[8][23] = b'O';
+        }
+        Face::Angry | Face::Annoyed => {
+            for (x, y) in [(20, 5), (21, 5), (22, 6), (23, 6), (24, 6)] {
+                g[y][x] = b'O';
+            }
+        }
+        _ => {}
+    }
+    let (back, front) = if wide {
+        ((9, 26), (19, 27))
+    } else {
+        ((12, 27), (16, 26))
+    };
+    stamp(&mut g, &FOOT_SIDE, back.0, back.1);
+    stamp(&mut g, &FOOT_SIDE, front.0, front.1);
+    g
+}
+
 const ZED: [&str; 4] = ["BBBB", "..B.", ".B..", "BBBB"];
 
 pub fn compose(pose: Pose, face: Face) -> Grid {
@@ -398,16 +464,10 @@ pub fn compose(pose: Pose, face: Face) -> Grid {
             apply_face(&mut g, face, 1);
             g
         }
-        Pose::WalkA | Pose::WalkB => {
-            let mut g = airborne_body(face);
-            // Um pé no chão, o outro um pixel no ar.
-            let (left_y, right_y) = if pose == Pose::WalkA {
-                (27, 26)
-            } else {
-                (26, 27)
-            };
-            stamp(&mut g, &FOOT_SHORT, 11, left_y);
-            stamp(&mut g, &FOOT_SHORT, 19, right_y);
+        Pose::WalkA | Pose::WalkB => walking(pose == Pose::WalkA, face),
+        Pose::WalkLeftA | Pose::WalkLeftB => {
+            let mut g = walking(pose == Pose::WalkLeftA, face);
+            g.iter_mut().for_each(|row| row.reverse());
             g
         }
         Pose::SleepA | Pose::SleepB => {
@@ -586,6 +646,29 @@ mod tests {
             assert_eq!(top(&g) as i32, top(&stand) as i32 + rows);
             assert_eq!(g[29], stand[29]);
         }
+    }
+
+    #[test]
+    fn walking_shows_a_profile_that_faces_the_way_it_goes() {
+        // Coluna média do bico.
+        let bill = |p: Pose| {
+            let g = compose(p, Face::Normal);
+            let xs: Vec<usize> = (0..20)
+                .flat_map(|y| (0..SPRITE_W).filter(move |&x| g[y][x] == b'B'))
+                .collect();
+            xs.iter().sum::<usize>() / xs.len()
+        };
+        assert!(bill(Pose::WalkA) > 26);
+        assert!(bill(Pose::WalkLeftA) < 10);
+        for (right, left) in [
+            (Pose::WalkA, Pose::WalkLeftA),
+            (Pose::WalkB, Pose::WalkLeftB),
+        ] {
+            let mut mirrored = compose(right, Face::Angry);
+            mirrored.iter_mut().for_each(|row| row.reverse());
+            assert!(mirrored == compose(left, Face::Angry));
+        }
+        assert!(compose(Pose::WalkA, Face::Normal) != compose(Pose::WalkB, Face::Normal));
     }
 
     #[test]
