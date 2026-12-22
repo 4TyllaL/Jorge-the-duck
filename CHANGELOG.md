@@ -25,6 +25,8 @@
 - Comandos inválidos vindos de outros programas são ignorados (antes, um deles fechava o Jorge).
 - A entrada de inicialização é corrigida quando o executável mudou de lugar.
 - Ligar **Iniciar com o Windows** funciona mesmo sem a chave `Run`, e a opção só aparece ligada se o Windows puder executar o valor.
+- Um comando de inicialização quebrado, vazio ou sem arquivo não conta mais como ligado, e é reparado ao abrir.
+- Os scripts de teste não tocam mais na sua inicialização automática.
 
 ### Acessibilidade
 - O painel expõe cada controle com nome, função e estado, e aceita Tab, Shift+Tab, setas, Espaço, Enter e Esc, com marca de foco visível.

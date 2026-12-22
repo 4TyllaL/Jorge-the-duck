@@ -12,6 +12,7 @@ use std::ptr::null_mut;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows_sys::Win32::Storage::FileSystem::SearchPathW;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RRF_RT_REG_SZ,
@@ -418,38 +419,70 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Só para os testes: troca a chave `Run` por uma isolada, para que abrir o app
+/// num script não leia nem altere a inicialização de quem está testando.
+pub const TEST_RUN_KEY_VAR: &str = "JORGE_TEST_RUN_KEY";
+/// A variável não aponta para nenhum outro lugar do Registro.
+const TEST_RUN_KEY_PREFIX: &str = "Software\\JorgeTheDuckTeste-";
+
+fn run_key_from(test_key: Option<std::ffi::OsString>) -> Result<String, String> {
+    let Some(test_key) = test_key else {
+        return Ok(RUN_KEY_PATH.to_string());
+    };
+    match test_key.to_str() {
+        Some(key)
+            if key
+                .strip_prefix(TEST_RUN_KEY_PREFIX)
+                .is_some_and(|tail| !tail.is_empty() && !tail.contains(['\\', '\0'])) =>
+        {
+            Ok(key.to_string())
+        }
+        // Valor errado não pode cair na chave real sem ninguém perceber.
+        _ => Err(format!(
+            "{TEST_RUN_KEY_VAR} inválida: a inicialização automática não foi lida nem alterada."
+        )),
+    }
+}
+
+fn run_key() -> Result<String, String> {
+    run_key_from(std::env::var_os(TEST_RUN_KEY_VAR))
+}
+
 /// Check whether "Iniciar com o Windows" is enabled for the current user.
 pub fn is_startup_enabled() -> bool {
-    enabled_in(RUN_KEY_PATH)
+    run_key().is_ok_and(|key| enabled_in(&key))
 }
 
 /// Enable or disable per-user Windows startup (no admin rights required).
 pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
+    let key = run_key()?;
     if enabled {
-        write_run_value(RUN_KEY_PATH, RUN_VALUE_NAME, Some(&this_exe()?))
+        write_run_value(&key, RUN_VALUE_NAME, Some(&this_exe()?))
     } else {
-        write_run_value(RUN_KEY_PATH, RUN_VALUE_NAME, None)
+        write_run_value(&key, RUN_VALUE_NAME, None)
     }
 }
 
 /// Se a versão antiga iniciava com o Windows, registra esta no lugar. A entrada
 /// antiga só sai depois que a nova foi gravada.
 pub fn migrate_startup() -> Result<(), String> {
-    migrate_in(RUN_KEY_PATH, &this_exe()?)
+    migrate_in(&run_key()?, &this_exe()?)
 }
 
-/// Se o executável registrado sumiu (pasta movida ou apagada), registra este.
+/// Se a linha registrada não abre nada (pasta movida, texto quebrado), registra
+/// este executável.
 pub fn repair_startup() -> Result<(), String> {
-    repair_in(RUN_KEY_PATH, &this_exe()?)
+    repair_in(&run_key()?, &this_exe()?)
 }
 
 fn this_exe() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("Não foi possível localizar o executável: {e}"))
 }
 
-/// Ligado só se há um texto que o Windows executaria.
+/// Ligado só se há um comando que o Windows consegue abrir.
 fn enabled_in(key: &str) -> bool {
-    read_run_value(key, RUN_VALUE_NAME).is_some_and(|command| !command.is_empty())
+    read_run_value(key, RUN_VALUE_NAME)
+        .is_some_and(|command| command_target(&command, probe_file) != Target::Missing)
 }
 
 fn migrate_in(key: &str, exe: &Path) -> Result<(), String> {
@@ -462,19 +495,76 @@ fn migrate_in(key: &str, exe: &Path) -> Result<(), String> {
 
 fn repair_in(key: &str, exe: &Path) -> Result<(), String> {
     match read_run_value(key, RUN_VALUE_NAME) {
-        Some(command) if needs_repair(&command, |p| !matches!(p.try_exists(), Ok(false))) => {
+        Some(command) if command_target(&command, probe_file) == Target::Missing => {
             write_run_value(key, RUN_VALUE_NAME, Some(exe))
         }
         _ => Ok(()),
     }
 }
 
-/// A entrada de inicialização aponta para um executável que já não existe?
-fn needs_repair(command: &str, exists: impl Fn(&Path) -> bool) -> bool {
-    command
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .is_some_and(|target| !exists(Path::new(target)))
+/// O programa que uma linha de comando abriria.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Found,
+    Missing,
+    /// Não deu para saber (rede fora, acesso negado): não se mexe.
+    Unknown,
+}
+
+/// Procura o programa como o `CreateProcess`: entre aspas, o nome vai até a
+/// próxima aspa; sem aspas, cada trecho antes de um espaço é tentado em ordem.
+fn command_target(command: &str, probe: impl Fn(&str) -> Target) -> Target {
+    let line = command.trim_start_matches([' ', '\t']);
+    let names: Vec<&str> = match line.strip_prefix('"') {
+        Some(rest) => vec![rest.split('"').next().unwrap_or(rest)],
+        None => line
+            .match_indices([' ', '\t'])
+            .map(|(at, _)| &line[..at])
+            .chain([line])
+            .collect(),
+    };
+    let mut result = Target::Missing;
+    for name in names.into_iter().filter(|n| !n.is_empty()) {
+        let has_extension = Path::new(name).extension().is_some();
+        let with_exe = (!has_extension).then(|| format!("{name}.exe"));
+        for candidate in std::iter::once(name).chain(with_exe.as_deref()) {
+            match probe(candidate) {
+                Target::Found => return Target::Found,
+                Target::Unknown => result = Target::Unknown,
+                Target::Missing => {}
+            }
+        }
+    }
+    result
+}
+
+fn probe_file(name: &str) -> Target {
+    // Só o nome, sem pasta: o Windows procura nas pastas do sistema e no `PATH`.
+    if !name.contains(['\\', '/', ':']) {
+        let wide = to_wide(name);
+        let found = unsafe {
+            SearchPathW(
+                std::ptr::null(),
+                wide.as_ptr(),
+                std::ptr::null(),
+                0,
+                null_mut(),
+                null_mut(),
+            )
+        };
+        return if found > 0 {
+            Target::Found
+        } else {
+            Target::Missing
+        };
+    }
+    match fs::metadata(name) {
+        Ok(meta) if meta.is_file() => Target::Found,
+        Ok(_) => Target::Missing,
+        // Arquivo, pasta ou nome que não existem. O resto fica em dúvida.
+        Err(e) if matches!(e.raw_os_error(), Some(2 | 3 | 123 | 161)) => Target::Missing,
+        Err(_) => Target::Unknown,
+    }
 }
 
 fn read_run_value(key: &str, name: &str) -> Option<String> {
@@ -869,13 +959,51 @@ mod tests {
     }
 
     #[test]
-    fn a_startup_entry_is_repaired_only_when_its_target_is_gone() {
-        let here = |p: &Path| p == Path::new(r"C:\Jorge\jorge.exe");
-        assert!(!needs_repair("\"C:\\Jorge\\jorge.exe\"", here));
-        assert!(needs_repair("\"C:\\antigo\\jorge.exe\"", here));
-        // Formato que o Jorge não grava: não é nosso para reescrever.
-        assert!(!needs_repair("C:\\antigo\\jorge.exe --x", here));
-        assert!(!needs_repair("", here));
+    fn the_program_is_looked_for_the_way_windows_reads_the_line() {
+        let here = |p: &str| match p {
+            r"C:\Meu Jorge\jorge.exe" => Target::Found,
+            r"\\servidor\jorge.exe" => Target::Unknown,
+            _ => Target::Missing,
+        };
+        let state = |line| command_target(line, here);
+        for good in [
+            r#""C:\Meu Jorge\jorge.exe""#,
+            r#""C:\Meu Jorge\jorge.exe" --x"#,
+            r#""C:\Meu Jorge\jorge" --x"#,
+            r"C:\Meu Jorge\jorge.exe --x",
+            r"  C:\Meu Jorge\jorge",
+        ] {
+            assert_eq!(state(good), Target::Found, "{good}");
+        }
+        for bad in [
+            "",
+            "\"\"",
+            "lixo",
+            r#""C:\Meu" Jorge\jorge.exe"#,
+            r"C:\x.exe",
+        ] {
+            assert_eq!(state(bad), Target::Missing, "{bad}");
+        }
+        assert_eq!(state(r"\\servidor\jorge.exe"), Target::Unknown);
+    }
+
+    #[test]
+    fn a_test_run_key_can_only_be_one_of_ours() {
+        let from = |v: &str| run_key_from(Some(v.into()));
+        assert_eq!(run_key_from(None).unwrap(), RUN_KEY_PATH);
+        assert_eq!(
+            from(r"Software\JorgeTheDuckTeste-42").unwrap(),
+            r"Software\JorgeTheDuckTeste-42"
+        );
+        for bad in [
+            "",
+            RUN_KEY_PATH,
+            r"Software\JorgeTheDuckTeste-",
+            r"Software\JorgeTheDuckTeste-1\..\Microsoft",
+            r"Software\OutroApp",
+        ] {
+            assert!(from(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -909,7 +1037,8 @@ mod tests {
 mod registry_tests {
     use super::*;
     use windows_sys::Win32::System::Registry::{
-        RegDeleteTreeW, REG_DWORD, REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_ANY,
+        RegDeleteTreeW, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, RRF_NOEXPAND,
+        RRF_RT_ANY,
     };
 
     struct TestKey(String);
@@ -1047,6 +1176,10 @@ mod registry_tests {
             .flat_map(|c| c.to_le_bytes())
             .collect();
         assert_eq!(data, expected);
+        // Gravado certo, mas o programa não existe: não conta como ligado.
+        assert!(!enabled_in(&key.0));
+        let real = std::env::current_exe().unwrap();
+        write_run_value(&key.0, RUN_VALUE_NAME, Some(&real)).unwrap();
         assert!(enabled_in(&key.0));
     }
 
@@ -1114,6 +1247,72 @@ mod registry_tests {
     }
 
     #[test]
+    fn a_text_windows_cannot_run_is_not_enabled_and_is_repaired() {
+        let key = TestKey::new("broken");
+        let neighbours = key.add_neighbours();
+        for broken in [
+            "",
+            "   ",
+            "isto nao e um comando",
+            "<<>>|",
+            r"C:\apagado\jorge.exe",
+            r"C:\apagado com espaco\jorge.exe --x",
+            r#""C:\apagado\jorge.exe" --x"#,
+            r#""C:\Windows""#,
+        ] {
+            key.set_text(RUN_VALUE_NAME, REG_SZ, broken);
+            assert!(!enabled_in(&key.0), "ligado com {broken:?}");
+            repair_in(&key.0, Path::new(EXE)).unwrap();
+            assert_eq!(key.text(RUN_VALUE_NAME), Some(quoted(EXE)), "{broken:?}");
+        }
+        key.assert_untouched(&neighbours);
+    }
+
+    #[test]
+    fn a_working_command_is_enabled_and_left_as_it_is() {
+        let key = TestKey::new("working");
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        let system = std::env::var("SystemRoot").unwrap();
+        for good in [
+            quoted(&exe),
+            format!("\"{exe}\" --minimizado"),
+            format!("{system}\\System32\\whoami.exe /all"),
+            "whoami".to_string(),
+        ] {
+            key.set_text(RUN_VALUE_NAME, REG_SZ, &good);
+            assert!(enabled_in(&key.0), "desligado com {good:?}");
+            repair_in(&key.0, Path::new(EXE)).unwrap();
+            assert_eq!(key.text(RUN_VALUE_NAME), Some(good));
+        }
+    }
+
+    #[test]
+    fn expandable_text_counts_like_windows_runs_it_and_other_types_do_not() {
+        let key = TestKey::new("types");
+        key.set_text(
+            RUN_VALUE_NAME,
+            REG_EXPAND_SZ,
+            r"%SystemRoot%\System32\whoami.exe",
+        );
+        assert!(enabled_in(&key.0), "REG_EXPAND_SZ válido");
+        let text: Vec<u8> = to_wide(&quoted(EXE))
+            .iter()
+            .flat_map(|c| c.to_le_bytes())
+            .collect();
+        for kind in [REG_DWORD, REG_BINARY, REG_MULTI_SZ] {
+            key.set(RUN_VALUE_NAME, kind, &text);
+            let before = key.get(RUN_VALUE_NAME);
+            assert!(!enabled_in(&key.0), "tipo {kind}");
+            repair_in(&key.0, Path::new(EXE)).unwrap();
+            assert_eq!(
+                key.get(RUN_VALUE_NAME),
+                before,
+                "tipo {kind} não é reescrito"
+            );
+        }
+    }
+
+    #[test]
     fn enabling_works_on_a_profile_without_the_run_key() {
         let key = TestKey::absent("nokey");
         write_run_value(&key.0, RUN_VALUE_NAME, None).unwrap();
@@ -1155,6 +1354,75 @@ mod registry_tests {
         }
         assert_eq!(key.get(RUN_VALUE_NAME), None);
         assert!(!enabled_in(&key.0));
+    }
+
+    /// A mesma linha, entregue ao `CreateProcessW`: o Windows abre exatamente
+    /// o que o Jorge considera válido.
+    #[test]
+    fn our_reading_of_a_command_matches_windows() {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            CreateProcessW, TerminateProcess, PROCESS_INFORMATION, STARTUPINFOW,
+        };
+        let windows_opens = |line: &str| {
+            let mut command = to_wide(line);
+            unsafe {
+                let mut startup: STARTUPINFOW = std::mem::zeroed();
+                startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+                let mut process: PROCESS_INFORMATION = std::mem::zeroed();
+                const CREATE_SUSPENDED: u32 = 4;
+                let ok = CreateProcessW(
+                    std::ptr::null(),
+                    command.as_mut_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    CREATE_SUSPENDED,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &startup,
+                    &mut process,
+                );
+                if ok != 0 {
+                    // Só interessa se abriu: o programa não chega a rodar.
+                    TerminateProcess(process.hProcess, 0);
+                    CloseHandle(process.hThread);
+                    CloseHandle(process.hProcess);
+                }
+                ok != 0
+            }
+        };
+        let dir = std::env::temp_dir().join(format!("Jorge paridade {}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("meu jorge.exe");
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        fs::copy(system.join("whoami.exe"), &exe).unwrap();
+        let full = exe.display().to_string();
+        let bare = full.trim_end_matches(".exe");
+        let results: Vec<_> = [
+            format!("\"{full}\""),
+            format!("\"{full}\" /all"),
+            full.clone(),
+            format!("{full} /all"),
+            format!("{bare} /all"),
+            format!("\"{bare}\""),
+            format!("\"{full}.sumiu\""),
+            format!("\"{}\"", dir.display()),
+            "whoami /all".to_string(),
+            "isto nao e um comando".to_string(),
+            "<<>>|".to_string(),
+            "   ".to_string(),
+        ]
+        .into_iter()
+        .map(|line| {
+            let ours = command_target(&line, probe_file) == Target::Found;
+            (ours, windows_opens(&line), line)
+        })
+        .collect();
+        let _ = fs::remove_dir_all(&dir);
+        for (ours, windows, line) in results {
+            assert_eq!(ours, windows, "{line:?}");
+        }
     }
 
     /// O texto gravado, entregue ao Windows como linha de comando (como no

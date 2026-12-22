@@ -4,7 +4,8 @@
 
 .DESCRIPTION
   Precisa de uma sessão interativa e desbloqueada (não roda em CI headless; em
-  CI use `cargo test`). Usa um APPDATA temporário: sua configuração não é tocada.
+  CI use `cargo test`). Usa um APPDATA temporário e uma chave de Registro
+  isolada: sua configuração e sua inicialização automática não são tocadas.
 
   Sem parâmetros: usa o teclado por alguns segundos, nunca o mouse.
   -Gestures: também arrasta, arremessa e aperta com o mouse de verdade. Não
@@ -88,7 +89,7 @@ function Controls($h) { @([Uia]::Find($h, 2)) }
 function Control($h, $name) {
     $all = Controls $h
     $found = $all | Where-Object { $_.Name -eq $name } | Select-Object -First 1
-    Assert $found "controle '$name' não exposto (há: $(($all | ForEach-Object { $_.Name }) -join ', '); texto: $(Said))"
+    Assert $found "controle '$name' não exposto (há: $(($all | ForEach-Object { $_.Name }) -join ', '); texto: $(Said); janela visível=$(Visible $h); pato visível=$(Visible (Duck)))"
     $found
 }
 function Config($key) { $line = Get-Content $script:cfg | Where-Object { $_ -like "$key=*" }; ($line -split '=', 2)[1] }
@@ -144,8 +145,11 @@ function Crown {
     $r = Rect (Duck); $w = $r.R - $r.L; $h = $r.B - $r.T
     $bmp = New-Object Drawing.Bitmap($w, $h); $g = [Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size); $g.Dispose()
+    # A ponta do balão entra na margem de cima da janela e tem a mesma cor do
+    # contorno: a busca começa abaixo dele.
+    $top = if (Visible (Bubble)) { [Math]::Max(0, (Rect (Bubble)).B - $r.T) } else { 0 }
     try {
-        for ($y = 0; $y -lt $h; $y++) { for ($x = 0; $x -lt $w; $x += 2) { $c = $bmp.GetPixel($x, $y); if ($c.R -eq 59 -and $c.G -eq 35 -and $c.B -eq 20) { return $y } } }
+        for ($y = $top; $y -lt $h; $y++) { for ($x = 0; $x -lt $w; $x += 2) { $c = $bmp.GetPixel($x, $y); if ($c.R -eq 59 -and $c.G -eq 35 -and $c.B -eq 20) { return $y } } }
         throw "não achei o pato na tela"
     } finally { $bmp.Dispose() }
 }
@@ -164,9 +168,11 @@ $sentinel.Bounds = $area; $sentinel.BackColor = [Drawing.Color]::FromArgb(232, 2
 $sentinel.Height = $area.Height - 2; $sentinel.Top = $area.Top + 2
 
 $oldAppData = $env:APPDATA
+. "$PSScriptRoot\test-registry.ps1"
 try {
     $sentinel.Show(); Activate-Sentinel
     $env:APPDATA = $tmp
+    Enter-TestRegistry $Exe
 
     Check "inicialização: janela visível, sem ativação e com nome" {
         Start-Jorge
@@ -354,6 +360,7 @@ finally {
     if ($script:proc -and -not $script:proc.HasExited) { Stop-Process -Id $script:proc.Id -Force }
     $sentinel.Close(); $sentinel.Dispose()
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    if (-not (Exit-TestRegistry)) { $script:failed++; Write-Output "FAIL a sua entrada de inicialização mudou durante o teste" }
 }
 if ($script:failed) { Write-Output "SMOKE: $($script:failed) falha(s)"; exit 1 }
 Write-Output "SMOKE: tudo passou"

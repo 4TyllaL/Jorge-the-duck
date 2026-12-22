@@ -3,10 +3,8 @@
 Situação em 22/12/2026. Nenhum P0 conhecido.
 
 ## P1
-- **Falha intermitente sem causa conhecida:** no smoke test, o botão "Fechar Modo Debug" não apareceu em 5 rodadas seguidas de 20; nas 14 seguintes passou. O teste agora lista os controles presentes quando falha, mas essa mensagem ainda não foi vista em execução.
-- **Gestos não executados:** `tools\smoke.ps1 -Gestures` (arrastar, arremessar, quique, apertar, gesto interrompido, clique sem roubar foco) nunca rodou.
+- **Falha intermitente sem causa conhecida:** no smoke test, o botão "Fechar Modo Debug" às vezes não aparece (5 de 20 rodadas antes; em 22/12, 1 de 2 rodadas completas). Uma sonda com 12 voltas do Modo Debug não reproduziu. A mensagem de falha agora diz se o balão e o pato estavam visíveis.
 - **Narrator não testado.** Roteiro abaixo.
-- **Smoke test não repetido depois do hardening** (usa o teclado; precisa do PC livre).
 
 ## P2
 - A janela do pato expõe só o nome; as ações ficam no menu da bandeja.
@@ -14,8 +12,23 @@ Situação em 22/12/2026. Nenhum P0 conhecido.
 - Os botões do balão não recebem foco pelo teclado (o balão não ativa). Use o menu.
 - Escalas 125%, 150% e 200% do painel são conferidas por teste de desenho, não na tela. O balão não foi conferido nelas.
 - O executável MSVC só passou pelo `security-check.ps1`, não pelo smoke test.
-- Os scripts de teste não isolam o Registro (ver riscos em [SEGURANCA.md](SEGURANCA.md)).
 - Não há prova por mutação de que a verificação de foco reprova (por exemplo, tirando `WS_EX_NOACTIVATE`).
+
+## Gestos (22/12/2026, Windows 11, `smoke.ps1 -Gestures`, build release GNU)
+Segunda rodada: as 21 verificações passaram.
+
+| Cenário | O que o teste exige | Resultado |
+|---|---|---|
+| Arrastar e soltar | segue o mouse (±8 px), volta ao chão, salva a posição | passou |
+| Arremesso | continua mais de 100 px depois de solto e assenta | passou |
+| Borda direita | fica na tela e volta mais de 20 px no quique | passou |
+| Apertar e soltar | a cabeça desce 8 px ou mais e volta ao repouso (±5 px) | falhou na 1ª, corrigido, passou |
+| Gesto interrompido | esconder no meio do arrasto não prende o pato no ar | passou |
+| Clique | não tira o foco do outro aplicativo | passou |
+
+A falha do aperto era do teste: a ponta do balão entra 40 px na margem transparente da janela, com a cor do contorno, e era medida como a cabeça. O pato voltava ao repouso.
+
+Limites: só a borda direita, um monitor e a escala em uso; o arremesso depende de um movimento de 90 ms; mexer no mouse durante o teste o reprova.
 
 ## Camadas de teste
 | Camada | Comando | Onde roda |
