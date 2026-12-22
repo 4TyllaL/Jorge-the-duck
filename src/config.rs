@@ -5,6 +5,7 @@
 //! - Never silently swallows write errors.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
@@ -80,6 +81,9 @@ pub struct Config {
     pub swearing: bool,
     pub size: Size,
     pub behavior: Behavior,
+    /// O arquivo existe mas não pôde ser lido nem copiado: nada é gravado por
+    /// cima dele nesta sessão. Não vai para o arquivo.
+    pub locked: bool,
 }
 
 impl Default for Config {
@@ -94,6 +98,7 @@ impl Default for Config {
             swearing: false,
             size: Size::Medium,
             behavior: Behavior::Walker,
+            locked: false,
         }
     }
 }
@@ -177,27 +182,65 @@ impl Config {
         cfg
     }
 
-    pub fn load() -> Self {
+    /// Lê a configuração. O segundo valor é um aviso para mostrar ao usuário
+    /// quando o arquivo existe mas não pôde ser usado.
+    pub fn load() -> (Self, Option<String>) {
         match (config_path_in(DATA_DIR), config_path_in(LEGACY_DATA_DIR)) {
             (Some(current), Some(legacy)) => Self::load_preferring(&current, &legacy),
-            _ => Self::default(),
+            _ => (Self::default(), None),
         }
     }
 
     /// Lê o arquivo atual; enquanto ele não existir, o da versão antiga, que
     /// nunca é alterado nem apagado.
-    fn load_preferring(current: &Path, legacy: &Path) -> Self {
+    fn load_preferring(current: &Path, legacy: &Path) -> (Self, Option<String>) {
         Self::load_from(if current.exists() { current } else { legacy })
     }
 
-    pub fn load_from(path: &Path) -> Self {
-        match fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text),
-            Err(_) => Self::default(),
+    pub fn load_from(path: &Path) -> (Self, Option<String>) {
+        let locked = || Self {
+            locked: true,
+            ..Self::default()
+        };
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => {
+                let warning = format!(
+                    "Não foi possível ler a configuração ({e}). O Jorge abriu com o padrão \
+                     e não vai gravar por cima do seu arquivo."
+                );
+                return (locked(), Some(warning));
+            }
+        };
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            // O Bloco de Notas pode gravar com BOM.
+            let text = text.trim_start_matches('\u{feff}');
+            if text.trim().is_empty() || has_known_key(text) {
+                return (Self::parse(text), None);
+            }
+        }
+        let backup = path.with_extension("cfg.invalido");
+        match fs::write(&backup, &bytes) {
+            Ok(()) => {
+                let warning = format!(
+                    "A configuração estava corrompida e o Jorge voltou ao padrão. \
+                     O arquivo original foi guardado em {}.",
+                    backup.display()
+                );
+                (Self::default(), Some(warning))
+            }
+            Err(e) => {
+                let warning = format!(
+                    "A configuração está corrompida e não foi possível guardar uma cópia \
+                     ({e}). O arquivo não será alterado."
+                );
+                (locked(), Some(warning))
+            }
         }
     }
 
-    /// Write atomically (write temp file -> rename/replace) and update `self` only on success.
+    /// Grava de forma atômica e só muda `self` se o disco aceitou.
     pub fn commit<F>(&mut self, update: F) -> Result<(), String>
     where
         F: FnOnce(&mut Config),
@@ -212,6 +255,13 @@ impl Config {
     where
         F: FnOnce(&mut Config),
     {
+        if self.locked {
+            return Err(
+                "A configuração não pôde ser lida ao abrir, então nada será \
+                        gravado por cima dela. Feche e abra o Jorge de novo."
+                    .to_string(),
+            );
+        }
         let mut candidate = self.clone();
         update(&mut candidate);
         atomic_write(path, candidate.serialize().as_bytes())?;
@@ -220,31 +270,40 @@ impl Config {
     }
 }
 
+fn has_known_key(text: &str) -> bool {
+    const KEYS: [&str; 9] = [
+        "x",
+        "y",
+        "always_on_top",
+        "sound_enabled",
+        "visible",
+        "trash_mode",
+        "swearing",
+        "size",
+        "behavior",
+    ];
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .any(|(key, _)| KEYS.contains(&key.trim()))
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Não foi possível criar a pasta de configuração: {e}"))?;
     }
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    fs::write(&tmp, bytes)
-        .map_err(|e| format!("Não foi possível gravar a configuração temporária: {e}"))?;
-
-    // On Windows, `rename` fails if the destination exists unless removed or replaced.
-    if path.exists() {
-        if let Err(err) = fs::rename(&tmp, path) {
-            let _ = fs::remove_file(path);
-            if let Err(err2) = fs::rename(&tmp, path) {
-                let _ = fs::remove_file(&tmp);
-                return Err(format!(
-                    "Não foi possível salvar a configuração ({err}; {err2})."
-                ));
-            }
-        }
-    } else if let Err(err) = fs::rename(&tmp, path) {
+    let written = fs::File::create(&tmp).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    // No Windows, `rename` substitui o destino de uma vez. Se falhar, o arquivo
+    // antigo continua onde estava: ele nunca é apagado antes.
+    let result = written.and_then(|()| fs::rename(&tmp, path));
+    result.map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("Não foi possível salvar a configuração: {err}"));
-    }
-    Ok(())
+        format!("Não foi possível salvar a configuração: {e}")
+    })
 }
 
 fn config_path_in(dir: &str) -> Option<PathBuf> {
@@ -389,7 +448,7 @@ mod tests {
             c.always_on_top = false;
         })
         .unwrap();
-        let reloaded = Config::load_from(&path);
+        let reloaded = Config::load_from(&path).0;
         assert_eq!(reloaded, cfg);
     }
 
@@ -422,15 +481,74 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_replace_keeps_the_old_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("locked");
+        let path = dir.0.join("config.cfg");
+        fs::write(&path, "x=10\n").unwrap();
+        // Aberto sem permitir exclusão: o `rename` por cima falha.
+        let guard = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let mut cfg = Config::default();
+        assert!(cfg.commit_to(&path, |c| c.x = Some(99)).is_err());
+        assert_eq!(cfg.x, None);
+        drop(guard);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x=10\n");
+        assert_eq!(
+            fs::read_dir(&dir.0).unwrap().count(),
+            1,
+            "sobrou temporário"
+        );
+    }
+
+    #[test]
+    fn corrupted_config_is_backed_up_before_being_replaced() {
+        for junk in [
+            b"\x00\x00\x00\x00".as_slice(),
+            b"<html>oi</html>",
+            b"\xff\xfe",
+        ] {
+            let dir = TempDir::new("junk");
+            let path = dir.0.join("config.cfg");
+            fs::write(&path, junk).unwrap();
+            let (cfg, warning) = Config::load_from(&path);
+            assert!(warning.is_some() && !cfg.locked);
+            assert_eq!(fs::read(path.with_extension("cfg.invalido")).unwrap(), junk);
+        }
+    }
+
+    #[test]
+    fn unreadable_config_is_never_overwritten() {
+        let dir = TempDir::new("noread");
+        // Uma pasta no lugar do arquivo: existe, mas não se lê.
+        let path = dir.0.join("config.cfg");
+        fs::create_dir(&path).unwrap();
+        let (mut cfg, warning) = Config::load_from(&path);
+        assert!(warning.is_some() && cfg.locked);
+        assert!(cfg.commit_to(&dir.0.join("outro.cfg"), |_| {}).is_err());
+    }
+
+    #[test]
+    fn a_bom_does_not_hide_the_first_setting() {
+        let dir = TempDir::new("bom");
+        let path = dir.0.join("config.cfg");
+        fs::write(&path, "\u{feff}x=7\n").unwrap();
+        assert_eq!(Config::load_from(&path).0.x, Some(7));
+    }
+
+    #[test]
     fn legacy_config_is_read_until_the_new_one_exists() {
         let dir = TempDir::new("legacy");
         let current = dir.0.join("new.cfg");
         let legacy = dir.0.join("old.cfg");
         fs::write(&legacy, "x=10\ny=20\n").unwrap();
-        let cfg = Config::load_preferring(&current, &legacy);
+        let (cfg, _) = Config::load_preferring(&current, &legacy);
         assert_eq!((cfg.x, cfg.y), (Some(10), Some(20)));
         fs::write(&current, "x=30\n").unwrap();
-        assert_eq!(Config::load_preferring(&current, &legacy).x, Some(30));
+        assert_eq!(Config::load_preferring(&current, &legacy).0.x, Some(30));
         assert_eq!(fs::read_to_string(&legacy).unwrap(), "x=10\ny=20\n");
     }
 

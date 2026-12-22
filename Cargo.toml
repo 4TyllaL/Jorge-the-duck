@@ -1,6 +1,7 @@
 [package]
 name = "jorge-the-duck"
-version = "0.1.0"
+version = "1.0.0"
+license = "MIT"
 authors = ["NT Studio"]
 description = "A tiny rubber duck for developers."
 edition = "2021"

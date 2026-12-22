@@ -448,6 +448,28 @@ pub fn compose(pose: Pose, face: Face) -> Grid {
     }
 }
 
+/// Linha lisa do corpo: tirar ou repetir uma não distorce o contorno.
+const SQUASH_ROW: usize = 23;
+
+/// Achata (`rows > 0`) ou estica (`rows < 0`) em linhas inteiras, sem reamostrar:
+/// o que está acima desce ou sobe, e a base fica onde está.
+pub fn squash(grid: &Grid, rows: i32) -> Grid {
+    let mut g = *grid;
+    let blank = [b'.'; SPRITE_W];
+    for _ in 0..rows.max(0) {
+        g.copy_within(0..SQUASH_ROW, 1);
+        g[0] = blank;
+    }
+    for _ in 0..(-rows).max(0) {
+        // Só estica enquanto sobra céu, para não cortar a cabeça.
+        if g[0] != blank {
+            break;
+        }
+        g.copy_within(1..=SQUASH_ROW, 0);
+    }
+    g
+}
+
 fn parse_rows(rows: &[&str; SPRITE_H]) -> [[u8; SPRITE_W]; SPRITE_H] {
     let mut g = [[b'.'; SPRITE_W]; SPRITE_H];
     for (y, row) in rows.iter().enumerate() {
@@ -552,6 +574,17 @@ mod tests {
                 "{pose:?} sem pés"
             );
             assert!(!g.iter().any(|r| r.contains(&b'G')), "{pose:?} com sombra");
+        }
+    }
+
+    #[test]
+    fn squash_moves_the_crown_by_whole_rows_and_keeps_the_base() {
+        let top = |g: &Grid| g.iter().position(|r| r.contains(&b'O')).unwrap();
+        let stand = compose(Pose::Stand, Face::Normal);
+        for rows in -2..=2 {
+            let g = squash(&stand, rows);
+            assert_eq!(top(&g) as i32, top(&stand) as i32 + rows);
+            assert_eq!(g[29], stand[29]);
         }
     }
 

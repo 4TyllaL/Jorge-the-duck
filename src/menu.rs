@@ -1,0 +1,223 @@
+//! Menu nativo do Windows com as mesmas opções do painel: o caminho por teclado
+//! e leitor de tela. Abre pelo teclado na bandeja, ou no lugar do painel quando
+//! há um leitor de tela ativo.
+
+use std::ptr::null;
+
+use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, DestroyMenu, PostMessageW, SetForegroundWindow,
+    SystemParametersInfoW, TrackPopupMenu, HMENU, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, SPI_GETSCREENREADER, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    WM_NULL,
+};
+
+use crate::flyout::Model;
+use crate::win::w;
+
+/// Passos do Modo Debug em andamento.
+pub struct Debug {
+    pub question: String,
+    pub next: usize,
+    pub back: Option<usize>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Item {
+        id: usize,
+        label: String,
+        checked: bool,
+    },
+    /// Texto só para ler (a pergunta atual).
+    Note(String),
+    Sub(&'static str, Vec<Entry>),
+    Separator,
+}
+
+/// Rótulo com a letra de atalho; cada letra é única no seu nível.
+fn mnemonic(label: &str) -> String {
+    let marked = match label {
+        "Falar comigo" => "&Falar comigo",
+        "Modo Debug" => "Modo &Debug",
+        "Cancelar Debug" => "Cancelar &Debug",
+        "Modo Trash" => "Modo Tras&h",
+        "Palavrões" => "Pala&vrões",
+        "Sempre no topo" => "Sempre &no topo",
+        "Som" => "&Som",
+        "Mostrar Jorge" => "&Mostrar Jorge",
+        "Iniciar com o Windows" => "&Iniciar com o Windows",
+        "Pequeno" => "&Pequeno",
+        "Médio" => "&Médio",
+        "Grande" => "&Grande",
+        "Estátua" => "&Estátua",
+        "Passeador" => "&Passeador",
+        "Explorador" => "E&xplorador",
+        other => other,
+    };
+    marked.to_string()
+}
+
+fn item(id: usize, label: &str, checked: bool) -> Entry {
+    Entry::Item {
+        id,
+        label: mnemonic(label),
+        checked,
+    }
+}
+
+fn entries(m: &Model, debug: Option<&Debug>) -> Vec<Entry> {
+    let mut out = Vec::new();
+    if let Some(d) = debug {
+        out.push(Entry::Note(d.question.clone()));
+        out.push(item(d.next, "&Próximo passo", false));
+        if let Some(back) = d.back {
+            out.push(item(back, "Pergunta &anterior", false));
+        }
+        out.push(item(m.debug.0, m.debug.1, false));
+        out.push(Entry::Separator);
+    }
+    out.push(item(m.talk, "Falar comigo", false));
+    if debug.is_none() {
+        out.push(item(m.debug.0, m.debug.1, false));
+    }
+    let group = |row: &[(usize, &'static str, bool); 3]| {
+        row.iter()
+            .map(|&(id, label, on)| item(id, label, on))
+            .collect()
+    };
+    out.push(Entry::Sub("&Tamanho", group(&m.sizes)));
+    out.push(Entry::Sub("&Comportamento", group(&m.modes)));
+    out.push(Entry::Separator);
+    out.extend(
+        m.switches
+            .iter()
+            .map(|&(id, label, on)| item(id, label, on)),
+    );
+    out.push(Entry::Separator);
+    out.push(item(m.reset, "Voltar ao cant&o", false));
+    out.push(item(m.quit, "Sai&r", false));
+    out
+}
+
+unsafe fn build(entries: &[Entry]) -> HMENU {
+    let menu = CreatePopupMenu();
+    for entry in entries {
+        match entry {
+            Entry::Item { id, label, checked } => {
+                let flags = MF_STRING | if *checked { MF_CHECKED } else { 0 };
+                AppendMenuW(menu, flags, *id, w(label).as_ptr());
+            }
+            Entry::Note(text) => {
+                AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w(text).as_ptr());
+            }
+            Entry::Sub(label, children) => {
+                // O submenu passa a ser do pai e morre junto com ele.
+                let child = build(children);
+                AppendMenuW(menu, MF_POPUP, child as usize, w(label).as_ptr());
+            }
+            Entry::Separator => {
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            }
+        }
+    }
+    menu
+}
+
+/// Há um leitor de tela ativo?
+pub unsafe fn screen_reader_running() -> bool {
+    let mut on: i32 = 0;
+    SystemParametersInfoW(SPI_GETSCREENREADER, 0, (&mut on as *mut i32).cast(), 0) != 0 && on != 0
+}
+
+/// Mostra o menu e devolve o comando escolhido. Roda um laço modal: chame sem
+/// nenhum estado emprestado.
+pub unsafe fn show(owner: HWND, model: &Model, debug: Option<&Debug>, at: POINT) -> Option<usize> {
+    let menu = build(&entries(model, debug));
+    // Sem isto o menu não recebe o teclado nem fecha ao clicar fora.
+    SetForegroundWindow(owner);
+    let id = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
+        at.x,
+        at.y,
+        0,
+        owner,
+        null(),
+    );
+    PostMessageW(owner, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    (id > 0).then_some(id as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model() -> Model {
+        Model {
+            talk: 1,
+            debug: (2, "Cancelar Debug"),
+            sizes: [
+                (3, "Pequeno", false),
+                (4, "Médio", true),
+                (5, "Grande", false),
+            ],
+            modes: [
+                (6, "Estátua", false),
+                (7, "Passeador", true),
+                (8, "Explorador", false),
+            ],
+            switches: [
+                "Modo Trash",
+                "Palavrões",
+                "Sempre no topo",
+                "Som",
+                "Mostrar Jorge",
+                "Iniciar com o Windows",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| (9 + i, label, false))
+            .collect(),
+            reset: 20,
+            quit: 21,
+            trash: false,
+        }
+    }
+
+    fn check_level(level: &[Entry]) {
+        let mut used = Vec::new();
+        for entry in level {
+            let label = match entry {
+                Entry::Item { label, .. } => label.as_str(),
+                Entry::Sub(label, children) => {
+                    check_level(children);
+                    label
+                }
+                Entry::Note(_) | Entry::Separator => continue,
+            };
+            let key = label
+                .split_once('&')
+                .and_then(|(_, rest)| rest.chars().next())
+                .unwrap_or_else(|| panic!("sem atalho: {label}"))
+                .to_lowercase()
+                .to_string();
+            assert!(!used.contains(&key), "atalho repetido: {label}");
+            used.push(key);
+        }
+    }
+
+    #[test]
+    fn every_option_has_a_unique_mnemonic() {
+        check_level(&entries(&model(), None));
+        let debug = Debug {
+            question: "1/5: E aí?".into(),
+            next: 30,
+            back: Some(31),
+        };
+        let with_debug = entries(&model(), Some(&debug));
+        check_level(&with_debug);
+        assert_eq!(with_debug[0], Entry::Note("1/5: E aí?".into()));
+    }
+}

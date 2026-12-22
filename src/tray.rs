@@ -8,8 +8,8 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
-    NOTIFY_ICON_DATA_FLAGS,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
+    NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4, NOTIFY_ICON_DATA_FLAGS,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO, SM_CXSMICON, WM_APP,
@@ -37,9 +37,12 @@ impl Tray {
 
     /// Add (or re-add after Explorer restarts) the tray icon.
     pub unsafe fn show(&self, tip: &str) {
-        let mut nid = self.data(NIF_ICON | NIF_MESSAGE | NIF_TIP, tip);
+        let mut nid = self.data(NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP, tip);
         nid.uCallbackMessage = WM_TRAY;
         Shell_NotifyIconW(NIM_ADD, &nid);
+        // Versão 4: o ícone passa a avisar quando é acionado pelo teclado.
+        nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        Shell_NotifyIconW(NIM_SETVERSION, &nid);
     }
 
     pub unsafe fn remove(&self) {

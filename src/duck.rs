@@ -12,11 +12,17 @@ pub const IRRITATION_DECAY_DELAY_SECS: f32 = 6.0;
 pub const IRRITATION_DECAY_RATE_PER_SEC: f32 = 0.018;
 pub const IRRITATION_FULL_RESET_SECS: f32 = 90.0;
 
-const PRESS2_AT: f32 = 0.14;
-const PRESS3_AT: f32 = 0.40;
+/// Mola do corpo, em linhas do desenho: positivo achata, negativo estica.
+const SPRING_K: f32 = 300.0;
+const SPRING_DAMP: f32 = 13.0;
+/// Quanto o aperto cresce segurando, e em quanto tempo.
+const PRESS_START: f32 = 2.0;
+const PRESS_FULL: f32 = 6.0;
+const PRESS_TAU: f32 = 0.22;
+/// Passo fixo da mola, para não explodir com quadros longos.
+const SPRING_STEP: f32 = 0.004;
 const GRABBED_SECS: f32 = 0.18;
 const HANG_FRAME_SECS: f32 = 0.16;
-const HARD_IMPACT: f32 = 0.6;
 
 /// High-level behavioral mood of the duck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,9 +53,8 @@ pub struct DuckState {
     drag_distance_acc: f32,
     airborne: bool,
 
-    /// Pose curta em andamento (amassar, pousar) e a que vem depois dela.
-    anim: Option<(Pose, f32)>,
-    next: Option<(Pose, f32)>,
+    squash: f32,
+    squash_vel: f32,
 
     pub blinking: bool,
     breathe_up: bool,
@@ -74,8 +79,8 @@ impl Default for DuckState {
             drag_secs: 0.0,
             drag_distance_acc: 0.0,
             airborne: false,
-            anim: None,
-            next: None,
+            squash: 0.0,
+            squash_vel: 0.0,
             blinking: false,
             breathe_up: false,
             blink_timer_secs: 3.4,
@@ -94,21 +99,17 @@ impl DuckState {
         self.hold_secs = 0.0;
         self.blinking = false;
         self.airborne = false;
-        self.anim = None;
-        self.next = None;
         self.idle_act = None;
         self.idle_since_interaction = 0.0;
-    }
-
-    fn play(&mut self, first: (Pose, f32), then: Option<(Pose, f32)>) {
-        self.anim = Some(first);
-        self.next = then;
     }
 
     pub fn begin_press(&mut self) {
         self.interrupt();
         self.holding = true;
         self.mood = DuckMood::Squeezed;
+        // Resposta no mesmo quadro do clique.
+        self.squash = self.squash.max(PRESS_START);
+        self.squash_vel = 0.0;
     }
 
     pub fn begin_drag(&mut self) {
@@ -116,6 +117,8 @@ impl DuckState {
         self.drag_secs = 0.0;
         self.drag_distance_acc = 0.0;
         self.mood = DuckMood::Dragging;
+        // Puxado pelo alto: estica.
+        self.squash_vel -= 45.0;
     }
 
     /// Accumulate drag distance for Trash Mode irritation.
@@ -139,17 +142,24 @@ impl DuckState {
         self.airborne = true;
     }
 
+    /// Deslizando no chão: já não está no ar, mas ainda não parou.
+    pub fn touch_floor(&mut self) {
+        self.airborne = false;
+    }
+
     /// Bateu no chão; `settled = false` significa que ainda vai quicar.
     pub fn land(&mut self, impact: f32, settled: bool) {
         self.airborne = !settled;
         if impact < 0.15 {
             return;
         }
-        if impact > HARD_IMPACT {
-            self.play((Pose::Press2, 0.12), None);
-        } else {
-            self.play((Pose::Land, 0.10), None);
-        }
+        self.squash = self.squash.max(impact * 4.0);
+        self.squash_vel = impact * 45.0;
+    }
+
+    /// Bateu na lateral: espremido de lado, o corpo sobe.
+    pub fn hit_wall(&mut self, strength: f32) {
+        self.squash_vel -= 25.0 + 55.0 * strength.clamp(0.0, 1.0);
     }
 
     /// Cancel press/drag cleanly if Windows revokes pointer capture.
@@ -165,11 +175,11 @@ impl DuckState {
     pub fn release_press(&mut self, was_squeeze: bool, trash_mode: bool) {
         self.interrupt();
         if was_squeeze {
+            // A mola passa do ponto sozinha: é a volta elástica.
             self.mood = DuckMood::Reaction;
-            self.play((Pose::Fall, 0.09), Some((Pose::Land, 0.08)));
         } else {
             self.mood = DuckMood::Listening;
-            self.play((Pose::Press1, 0.07), None);
+            self.squash = self.squash.max(PRESS_START);
         }
         if trash_mode {
             self.add_irritation(if was_squeeze {
@@ -249,30 +259,43 @@ impl DuckState {
         }
     }
 
+    /// Altura atual do corpo em linhas inteiras.
+    fn level(&self) -> i32 {
+        self.squash.round() as i32
+    }
+
     fn pose(&self) -> Pose {
-        if let Some((pose, _)) = self.anim {
-            return pose;
-        }
         match self.mood {
-            DuckMood::Squeezed if self.hold_secs >= PRESS3_AT => Pose::Press3,
-            DuckMood::Squeezed if self.hold_secs >= PRESS2_AT => Pose::Press2,
-            DuckMood::Squeezed => Pose::Press1,
             DuckMood::Dragging if self.drag_secs < GRABBED_SECS => Pose::Grabbed,
             DuckMood::Dragging => {
-                if ((self.drag_secs - GRABBED_SECS) / HANG_FRAME_SECS) as u32 % 2 == 0 {
+                if (((self.drag_secs - GRABBED_SECS) / HANG_FRAME_SECS) as u32).is_multiple_of(2) {
                     Pose::HangA
                 } else {
                     Pose::HangB
                 }
             }
             _ if self.airborne => Pose::Fall,
-            DuckMood::Idle if self.breathe_up => Pose::Breathe,
+            _ if self.level() >= 6 => Pose::Press3,
+            _ if self.level() >= 4 => Pose::Press2,
+            _ if self.level() >= 2 || self.holding => Pose::Press1,
+            DuckMood::Idle if self.breathe_up && self.level() == 0 => Pose::Breathe,
             _ => Pose::Stand,
         }
     }
 
+    /// Linhas a achatar (ou esticar, se negativo) por cima da pose desenhada.
+    pub fn squash_rows(&self) -> i32 {
+        let drawn = match self.pose() {
+            Pose::Press1 => 2,
+            Pose::Press2 => 4,
+            Pose::Press3 => 6,
+            _ => 0,
+        };
+        (self.level() - drawn).clamp(-3, 2)
+    }
+
     pub fn current_look(&self, trash_mode: bool) -> (Pose, Face) {
-        let at_ease = self.mood == DuckMood::Idle && !self.airborne && self.anim.is_none();
+        let at_ease = self.mood == DuckMood::Idle && !self.airborne && self.level() == 0;
         if let Some((pose, face)) = self.idle_act.filter(|_| at_ease) {
             let face = self.cross_face(trash_mode).or(face);
             return (pose, face.unwrap_or(Face::Normal));
@@ -280,10 +303,31 @@ impl DuckState {
         (self.pose(), self.face(trash_mode))
     }
 
-    /// Advance press, drag and short animations. Returns `(look_changed, keep_fast_timer)`.
+    fn step_spring(&mut self, dt: f32) {
+        let target = if self.holding {
+            let grown = 1.0 - (-self.hold_secs / PRESS_TAU).exp();
+            PRESS_START + (PRESS_FULL - PRESS_START) * grown
+        } else {
+            0.0
+        };
+        let mut left = dt;
+        while left > 0.0 {
+            let h = left.min(SPRING_STEP);
+            left -= h;
+            let pull = SPRING_K * (target - self.squash) - SPRING_DAMP * self.squash_vel;
+            self.squash_vel += pull * h;
+            self.squash = (self.squash + self.squash_vel * h).clamp(-3.0, 7.0);
+        }
+        if !self.holding && self.squash.abs() < 0.2 && self.squash_vel.abs() < 3.0 {
+            self.squash = 0.0;
+            self.squash_vel = 0.0;
+        }
+    }
+
+    /// Advance press, drag and the body spring. Returns `(look_changed, keep_fast_timer)`.
     pub fn tick_active(&mut self, dt: f32, trash_mode: bool) -> (bool, bool) {
         let dt = dt.clamp(0.0, 0.05);
-        let before = self.current_look(trash_mode);
+        let before = (self.current_look(trash_mode), self.squash_rows());
 
         if self.holding {
             self.hold_secs += dt;
@@ -291,23 +335,23 @@ impl DuckState {
         if self.mood == DuckMood::Dragging {
             self.drag_secs += dt;
         }
-        if let Some((pose, left)) = self.anim {
-            if left > dt {
-                self.anim = Some((pose, left - dt));
-            } else {
-                self.anim = self.next.take();
-            }
-        }
+        self.step_spring(dt);
 
-        let active = self.holding || self.mood == DuckMood::Dragging || self.anim.is_some();
-        (before != self.current_look(trash_mode), active)
+        let active = self.holding
+            || self.mood == DuckMood::Dragging
+            || self.squash != 0.0
+            || self.squash_vel != 0.0;
+        (
+            before != (self.current_look(trash_mode), self.squash_rows()),
+            active,
+        )
     }
 
     /// Advance subtle idle blink/breathing and irritation decay.
     /// Returns `(needs_redraw, next_wait_ms)`.
     pub fn tick_idle(&mut self, elapsed_secs: f32) -> (bool, u32) {
         self.decay_irritation(elapsed_secs);
-        if self.mood != DuckMood::Idle || self.holding || self.airborne || self.anim.is_some() {
+        if self.mood != DuckMood::Idle || self.holding || self.airborne || self.level() != 0 {
             return (false, 400);
         }
 
@@ -355,21 +399,65 @@ mod tests {
         }
     }
 
+    /// Altura visível a cada quadro durante `secs`.
+    fn levels(d: &mut DuckState, secs: f32) -> Vec<i32> {
+        (0..(secs / 0.01).round() as u32)
+            .map(|_| {
+                d.tick_active(0.01, false);
+                d.level()
+            })
+            .collect()
+    }
+
     #[test]
-    fn press_goes_through_three_stages() {
+    fn press_flattens_progressively_from_the_first_frame() {
         let mut d = DuckState::default();
         d.begin_press();
         assert_eq!(d.current_look(false).0, Pose::Press1);
-        run(&mut d, 0.2);
-        assert_eq!(d.current_look(false).0, Pose::Press2);
-        run(&mut d, 0.3);
+        let seen = levels(&mut d, 0.8);
+        assert!(
+            seen.windows(2).all(|w| (w[1] - w[0]).abs() <= 1),
+            "{seen:?}"
+        );
         assert_eq!(d.current_look(false).0, Pose::Press3);
+    }
+
+    #[test]
+    fn release_overshoots_and_comes_to_rest() {
+        let mut d = DuckState::default();
+        d.begin_press();
+        run(&mut d, 0.8);
         d.release_press(true, false);
-        assert_eq!(d.current_look(false).0, Pose::Fall);
-        run(&mut d, 0.11);
-        assert_eq!(d.current_look(false).0, Pose::Land);
-        run(&mut d, 0.1);
+        let seen = levels(&mut d, 1.2);
+        assert!(seen.iter().any(|&l| l < 0), "sem volta elástica: {seen:?}");
         assert_eq!(d.current_look(false), (Pose::Stand, Face::Curious));
+        assert_eq!(d.squash_rows(), 0);
+        assert!(!d.tick_active(0.01, false).1, "timer rápido ficou ligado");
+    }
+
+    #[test]
+    fn repeated_and_interrupted_presses_stay_in_range() {
+        let mut d = DuckState::default();
+        for _ in 0..40 {
+            d.begin_press();
+            run(&mut d, 0.03);
+            d.release_press(true, false);
+            run(&mut d, 0.02);
+            d.begin_drag();
+            run(&mut d, 0.02);
+            d.cancel_press();
+            assert!((-3..=7).contains(&d.level()));
+        }
+        run(&mut d, 2.0);
+        assert_eq!(d.level(), 0);
+    }
+
+    #[test]
+    fn a_long_frame_does_not_blow_up_the_spring() {
+        let mut d = DuckState::default();
+        d.begin_press();
+        d.tick_active(30.0, false);
+        assert!((0..=7).contains(&d.level()));
     }
 
     #[test]
@@ -384,19 +472,25 @@ mod tests {
     }
 
     #[test]
-    fn fall_then_hard_landing_then_idle() {
+    fn hard_landing_squashes_more_than_a_soft_one() {
+        let peak = |impact: f32| {
+            let mut d = DuckState::default();
+            d.start_fall();
+            d.land(impact, true);
+            levels(&mut d, 0.3).into_iter().max().unwrap()
+        };
+        assert!(peak(0.9) > peak(0.25));
+        assert!(peak(0.25) >= 1);
+    }
+
+    #[test]
+    fn wall_hit_stretches() {
         let mut d = DuckState::default();
-        d.begin_drag();
         d.start_fall();
+        d.hit_wall(1.0);
+        d.tick_active(0.03, false);
         assert_eq!(d.current_look(false).0, Pose::Fall);
-        d.land(0.9, false);
-        assert_eq!(d.current_look(false).0, Pose::Press2);
-        run(&mut d, 0.14);
-        assert_eq!(d.current_look(false).0, Pose::Fall);
-        d.land(0.2, true);
-        assert_eq!(d.current_look(false).0, Pose::Land);
-        run(&mut d, 0.12);
-        assert_eq!(d.current_look(false), (Pose::Stand, Face::Normal));
+        assert!(d.squash_rows() < 0);
     }
 
     #[test]

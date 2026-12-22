@@ -194,6 +194,13 @@ impl DialogueState {
         line
     }
 
+    /// Tempo de leitura medido pelo balão.
+    pub fn hold_for(&mut self, secs: f32) {
+        if self.current_line.is_some() && secs > 0.0 {
+            self.remaining_secs = secs;
+        }
+    }
+
     fn show(&mut self, line: &'static str, duration_secs: f32) {
         self.last_line = Some(line);
         self.current_line = Some(line);

@@ -230,7 +230,7 @@ impl Roam {
             Act::Walk { .. } => {
                 let pose = if !self.moving {
                     Pose::Stand
-                } else if (self.clock / STEP_SECS) as u32 % 2 == 0 {
+                } else if ((self.clock / STEP_SECS) as u32).is_multiple_of(2) {
                     Pose::WalkA
                 } else {
                     Pose::WalkB
@@ -254,7 +254,7 @@ impl Roam {
             }
             Act::Sit { .. } => Some((Pose::Land, None)),
             Act::Nap { .. } => {
-                let pose = if (self.clock / 0.9) as u32 % 2 == 0 {
+                let pose = if ((self.clock / 0.9) as u32).is_multiple_of(2) {
                     Pose::SleepA
                 } else {
                     Pose::SleepB

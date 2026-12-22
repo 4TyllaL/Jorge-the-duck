@@ -32,8 +32,8 @@
 |---|---|
 | Ouvir o bug | Clique nele. Ele fala. Nem sempre o que você quer ouvir. |
 | Reunião de alinhamento | **Modo Debug:** cinco perguntas. Nenhuma resposta é gravada. |
-| Aguentar pressão | Segure o clique. Ele amassa em três estágios. |
-| Home office forçado | Arraste, arremesse. Ele cai, quica e volta à barra de tarefas. |
+| Aguentar pressão | Segure o clique. Ele vai amassando e, quando você solta, estica e balança até voltar. |
+| Home office forçado | Arraste, arremesse. Ele voa, quica nas bordas, escorrega e para na barra de tarefas. |
 | Sumir na apresentação | Algo em tela cheia? Ele desaparece. Profissionalismo. |
 | Trabalhar pouco | Você escolhe o quanto ele se mexe. |
 
@@ -59,7 +59,7 @@ Ligue **Palavrões** e ele perde o emprego. Vem desligado, porque o RH insistiu.
 
 ## 🏢 Como contratar
 
-Precisa de Windows 64 bits e [Rust](https://rustup.rs).
+Precisa de Windows 64 bits e [Rust](https://rustup.rs). Testado no Windows 11 com o toolchain `x86_64-pc-windows-gnu`. Ainda não há instalador nem executável pronto para baixar.
 
 ```powershell
 cargo build --release
@@ -69,14 +69,20 @@ O executável sai em `target\release\jorge-the-duck.exe`. Abra e ele já está t
 
 **Botão direito** no pato ou no ícone da bandeja abre o painel: tamanho (Pequeno, Médio, Grande), comportamento, Modo Trash, Palavrões, som (desligado por padrão), sempre no topo, mostrar e iniciar com o Windows.
 
+**Sem mouse:** selecione o ícone na bandeja (`Win`+`B`, setas) e aperte `Enter` ou a tecla de menu. Abre o menu do Windows com as mesmas opções, letras de atalho e os passos do Modo Debug. Com um leitor de tela ligado, o botão direito também abre esse menu.
+
+**Para remover:** desligue **Iniciar com o Windows**, clique em **Sair** e apague o executável e a pasta `%APPDATA%\JorgeTheDuck`.
+
 ---
 
 ## 🕵️ Relatório de segurança (conduzido pelo estagiário)
 
-- Não usa a rede.
-- Não lê o que você digita. Só percebe **se** há atividade, para não andar enquanto você escreve.
-- Não grava as respostas do Modo Debug.
-- A única coisa salva é a configuração, em `%APPDATA%\JorgeTheDuck\config.cfg`.
+- Não usa a rede e não envia nada.
+- Não lê o que você digita. Só percebe **há quanto tempo** não há atividade, para não andar enquanto você escreve.
+- Olha a posição do mouse e se há um programa em tela cheia, para saber onde e quando aparecer.
+- O Modo Debug não tem campo de resposta: não há o que gravar.
+- Grava a configuração em `%APPDATA%\JorgeTheDuck\config.cfg`. Se ela estiver corrompida, guarda uma cópia `config.cfg.invalido` e avisa.
+- Só mexe no registro se você ligar **Iniciar com o Windows** (chave `Run` do seu usuário).
 
 > **JORGE**
 > "Patos não precisam de auditoria. Passei mesmo assim."
@@ -103,7 +109,25 @@ src/
   debug_mode.rs as cinco perguntas
   sprite.rs     o rosto da empresa
   flyout.rs     o painel
+  menu.rs       o menu para teclado e leitor de tela
 ```
+
+Teste de fumaça no app de verdade (depois do `cargo build --release`, com o Jorge fechado): `tools\smoke.ps1`. Gravações curtas do app estão em [docs/demo](docs/demo).
+
+---
+
+## 📎 Limitações conhecidas
+
+- Arremessado, ele não passa para outro monitor. Arrastado, passa.
+- O painel desenhado e os botões do balão são para mouse; pelo teclado, use o menu da bandeja.
+- O executável não é assinado, então o Windows pode avisar antes de abrir.
+- Ele some quando há tela cheia em **qualquer** monitor.
+
+---
+
+## ⚖️ Licença
+
+[MIT](LICENSE): pode usar, modificar e redistribuir, mantendo o aviso de copyright da NT Studio.
 
 ---
 
@@ -113,3 +137,5 @@ src/
 - **Funcionário que mais caiu da mesa:** Jorge.
 - **Menos útil que pareceu:** ninguém. Era você que sabia a resposta o tempo todo.
 
+
+Mudanças por versão em [CHANGELOG.md](CHANGELOG.md).

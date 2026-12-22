@@ -9,6 +9,7 @@ mod duck;
 mod flyout;
 mod gfx;
 mod input;
+mod menu;
 mod physics;
 mod roam;
 mod sprite;
