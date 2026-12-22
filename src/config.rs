@@ -572,7 +572,9 @@ fn read_run_value(key: &str, name: &str) -> Option<String> {
     let value = to_wide(name);
     let mut data = [0u16; 1024];
     let mut size = std::mem::size_of_val(&data) as u32;
-    // `RegGetValueW` garante o terminador e recusa outro tipo de valor.
+    // `RegGetValueW` garante o terminador. Sem `RRF_NOEXPAND`, um `REG_EXPAND_SZ`
+    // chega expandido e passa como `REG_SZ`; o valor gravado não muda. Os outros
+    // tipos são recusados.
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -1310,6 +1312,50 @@ mod registry_tests {
                 "tipo {kind} não é reescrito"
             );
         }
+    }
+
+    #[test]
+    fn expandable_text_is_read_expanded_and_stored_as_it_was() {
+        let key = TestKey::new("expand");
+        let neighbours = key.add_neighbours();
+        let folder = format!("Jorge expand {}", std::process::id());
+        let dir = std::env::temp_dir().join(&folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("jorge.exe"), b"").unwrap();
+        for raw in [
+            format!("\"%TEMP%\\{folder}\\jorge.exe\" --minimizado"),
+            format!("%TEMP%\\{folder}\\jorge.exe /a /b"),
+        ] {
+            key.set_text(RUN_VALUE_NAME, REG_EXPAND_SZ, &raw);
+            let before = key.get(RUN_VALUE_NAME);
+            let read = key.text(RUN_VALUE_NAME).unwrap();
+            assert!(!read.contains("%TEMP%") && read.contains(&folder), "{read}");
+            assert!(enabled_in(&key.0), "desligado com {raw:?}");
+            repair_in(&key.0, Path::new(EXE)).unwrap();
+            assert_eq!(key.get(RUN_VALUE_NAME), before, "mexeu em {raw:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+        key.assert_untouched(&neighbours);
+    }
+
+    #[test]
+    fn expandable_text_that_opens_nothing_is_not_enabled_and_is_repaired() {
+        let key = TestKey::new("expand-broken");
+        let neighbours = key.add_neighbours();
+        for broken in [
+            "",
+            r"%JORGE_VARIAVEL_QUE_NAO_EXISTE%\jorge.exe",
+            r#""%JORGE_VARIAVEL_QUE_NAO_EXISTE%\jorge.exe" --x"#,
+            r"%SystemRoot%\nao-existe\jorge.exe",
+        ] {
+            key.set_text(RUN_VALUE_NAME, REG_EXPAND_SZ, broken);
+            assert!(!enabled_in(&key.0), "ligado com {broken:?}");
+            repair_in(&key.0, Path::new(EXE)).unwrap();
+            let (kind, _) = key.get(RUN_VALUE_NAME).unwrap();
+            assert_eq!(kind, REG_SZ, "{broken:?}");
+            assert_eq!(key.text(RUN_VALUE_NAME), Some(quoted(EXE)), "{broken:?}");
+        }
+        key.assert_untouched(&neighbours);
     }
 
     #[test]
