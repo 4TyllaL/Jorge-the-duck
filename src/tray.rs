@@ -1,4 +1,4 @@
-//! System tray icon drawn directly from the approved pixel-art duck sprite.
+//! System tray icon: a carinha do Jorge embutida no executável.
 //! Modeled after !StayAlone's `src/tray.rs`: sized via `SM_CXSMICON` and
 //! recoverable after Explorer restarts via `TaskbarCreated`.
 
@@ -7,12 +7,14 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
     NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4, NOTIFY_ICON_DATA_FLAGS,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO, SM_CXSMICON, WM_APP,
+    CreateIconIndirect, DestroyIcon, GetSystemMetrics, LoadImageW, HICON, ICONINFO, IMAGE_ICON,
+    SM_CXSMICON, WM_APP,
 };
 
 use crate::gfx;
@@ -31,7 +33,7 @@ impl Tray {
     pub unsafe fn new(hwnd: HWND) -> Tray {
         Tray {
             hwnd,
-            icon: make_duck_icon(),
+            icon: load_icon(),
         }
     }
 
@@ -71,6 +73,25 @@ impl Drop for Tray {
                 DestroyIcon(self.icon);
             }
         }
+    }
+}
+
+/// O ícone de id 1 do executável; sem ele, o pato desenhado na hora.
+unsafe fn load_icon() -> HICON {
+    let size = GetSystemMetrics(SM_CXSMICON).max(16);
+    // O "ponteiro" 1 é o MAKEINTRESOURCE do grupo de ícones.
+    let icon = LoadImageW(
+        GetModuleHandleW(std::ptr::null()),
+        std::ptr::without_provenance(1),
+        IMAGE_ICON,
+        size,
+        size,
+        0,
+    );
+    if icon.is_null() {
+        make_duck_icon()
+    } else {
+        icon
     }
 }
 
