@@ -14,7 +14,7 @@
 
 ## Instalar
 
-Precisa de Windows 64 bits e [Rust](https://rustup.rs). Ainda não há instalador nem executável pronto para baixar.
+O projeto é distribuído pelo repositório no GitHub. Para compilar e executar, precisa de Windows 64 bits e [Rust](https://rustup.rs).
 
 ```powershell
 cargo build --release
@@ -22,9 +22,11 @@ cargo build --release
 
 Depois abra `target\release\jorge-the-duck.exe`. O botão direito no pato mostra todos os ajustes.
 
+**Mais de uma tela:** use **Monitor** no painel ou **Escolher monitor** no menu da bandeja. [Comportamento e limites](docs/MONITORES.md).
+
 ## Privacidade
 
-Jorge não usa a rede, não lê o que você digita e não coleta nada. Guarda só as preferências, em `%APPDATA%\JorgeTheDuck`, e só toca no Registro se você pedir para ele iniciar com o Windows.
+Jorge não usa a rede e não lê o que você digita. Guarda as preferências em `%APPDATA%\JorgeTheDuck`; a opção de iniciar com o Windows usa o Registro. O diagnóstico local é opcional e vem desligado: seus limites e como ativá-lo estão em [Segurança](docs/SEGURANCA.md).
 
 <br>
 
@@ -48,9 +50,9 @@ Jorge não usa a rede, não lê o que você digita e não coleta nada. Guarda s�
 
 Rust com `windows-sys`, sem Electron e sem motor de jogo. O pato é pixel art escrita à mão no código, e o "quack" é sintetizado na hora.
 
-`cargo test` roda os testes. `tools\smoke.ps1` testa o app de verdade, mas usa o seu teclado: rode com o PC livre. `python tools\make_readme.py` redesenha as imagens desta página.
+`cargo test --locked` roda os testes, incluindo o Registro em chaves isoladas. `tools\runtime-check.ps1 -CheckPersistence` exercita 50 ciclos do Modo Debug e a gravação, sem teclado nem mouse; exige o Jorge fechado. `tools\smoke.ps1` testa o app de verdade, mas usa o seu teclado: rode com o PC livre. `python tools\make_readme.py` redesenha as imagens desta página.
 
-[Backlog](docs/BACKLOG.md) · [Gravações](docs/demo)
+[Roadmap](docs/ROADMAP.md) · [Desempenho e validação](docs/PERFORMANCE.md) · [Backlog](docs/BACKLOG.md) · [Gravações](docs/demo)
 
 </details>
 

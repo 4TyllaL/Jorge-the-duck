@@ -2,6 +2,26 @@
 
 ## 1.0.0 (não publicada)
 
+### Monitores e escala
+- Escolha do monitor de residência pelo painel ou menu da bandeja, com preferência persistida antes de mover o pato.
+- Recuperação pelas áreas reais dos monitores, cobrindo coordenadas negativas e espaços vazios de arranjos em L.
+- Desconectar a residência não apaga a preferência nem a posição salvas; o retorno tenta recuperá-las.
+- Painel consulta seu próprio DPI no monitor de abertura; painel e balão refazem o layout quando a escala muda.
+- Reflow de DPI mantém a continuidade do arrasto e preserva os controles acessíveis do balão.
+- Sonda pode verificar geometria e o seletor nativo nas telas reais; cenários visuais informam quando o Windows está impedindo o Jorge de aparecer.
+
+### Infraestrutura e desempenho
+- CI Windows configurada para GNU e MSVC, com formatação, Clippy, testes comuns, testes de Registro isolados e build release.
+- Preferências gravadas por um worker com fila ordenada; mudanças são aplicadas após a confirmação do disco. Posições pendentes consecutivas podem ser agrupadas.
+- Saída aguarda as gravações pendentes sem bloquear a interface; se a espera exceder dois segundos, avisa e mantém o app aberto.
+- Pato oculto suspende animação e passeio; Estátua dispensa o timer de passeio.
+- Sonda de runtime com 50 ciclos de UI Automation, medições de processo e teste de arquivo bloqueado, sem teclado nem mouse.
+- Diagnóstico local opcional, limitado aos 256 KiB mais recentes de cada execução e sem conteúdo de falas ou teclas.
+- Controles do balão preservam sua identidade por ação ao acrescentar Voltar ou mudar o nome de Próxima; a falha intermitente histórica ainda está em investigação.
+- Falhas relevantes na criação da janela, na bandeja e na apresentação gráfica passam a ser verificadas.
+- Se a bandeja não estiver pronta (no login, por exemplo), o Jorge abre assim mesmo e tenta pôr o ícone a cada segundo.
+- Sem a opção Palavrões, as falas do Modo Trash não têm mais palavrão. Desligar o Modo Trash também desliga Palavrões.
+
 ### Interação
 - Ícone próprio no executável e na bandeja.
 - Andando, ele aparece de perfil, virado para o lado em que vai.

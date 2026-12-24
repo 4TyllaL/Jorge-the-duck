@@ -3,9 +3,10 @@
 ## O que o Jorge grava
 | Onde | O quê |
 |---|---|
-| `%APPDATA%\JorgeTheDuck\config.cfg` | posição e preferências, em `chave=valor` |
+| `%APPDATA%\JorgeTheDuck\config.cfg` | posição e preferências, incluindo o nome GDI opcional do monitor de residência, em `chave=valor` |
 | `config.cfg.invalido`, `.invalido.1` … `.9` | cópia de um arquivo que ele recusou |
 | `config.tmp-<pid>-<n>` | temporário da gravação; sobras com mais de um dia são apagadas ao abrir |
+| `diagnostics-<pid>.log` | somente com `JORGE_DIAGNOSTICS=1`; eventos do próprio app e tempos de desenho, até 256 KiB por execução; cheio, descarta os mais antigos |
 | `HKCU\…\CurrentVersion\Run`, valor `JorgeTheDuck` | só com **Iniciar com o Windows** ligado |
 
 Da versão antiga (`DuckDebugging`) ele só lê a configuração. A entrada de inicialização antiga é trocada pela nova.
@@ -13,6 +14,7 @@ Da versão antiga (`DuckDebugging`) ele só lê a configuração. A entrada de i
 Ele não usa a rede, não lê a área de transferência, não captura teclado e não abre arquivos seus. Consulta a posição do mouse, a janela em primeiro plano (para devolver o foco) e se há algo em tela cheia.
 
 ## Regras
+- A gravação de preferências tem um único worker e uma fila limitada. A interface recebe o resultado antes de aplicar a preferência; uma falha mantém o arquivo e a configuração confirmada anteriores.
 - A configuração vale inteira ou não vale: chave desconhecida ou repetida, valor inválido ou posição fora de -32768..32767 recusam o arquivo. O original é copiado antes de qualquer gravação. Sem conseguir copiar, ou acima de 64 KiB, nada é gravado.
 - Temporários e cópias são criados com `create_new`: nunca abrem um arquivo existente.
 - `WM_COMMAND` só aceita os identificadores do menu, sem bits extras.
@@ -21,6 +23,8 @@ Ele não usa a rede, não lê a área de transferência, não captura teclado e 
 - `JORGE_TEST_RUN_KEY` existe para os testes: troca a chave `Run` por uma `HKCU\Software\JorgeTheDuckTeste-…`. Qualquer outro valor é recusado, com aviso, e o Registro não é lido nem escrito.
 
 ## Riscos residuais
+- Fechar normalmente aguarda as gravações pendentes. Após dois segundos de espera, o app avisa e continua aberto; encerrar à força ou perder energia pode descartar alterações ainda não confirmadas.
+- O diagnóstico é de melhor esforço: pode descartar eventos se sua fila de 256 itens encher ou ao encerrar o processo. Os arquivos ficam locais até remoção manual; não há envio de dados nem retenção automática entre execuções.
 - Desativar o Jorge em **Aplicativos de inicialização** do Gerenciador de Tarefas não muda o valor em `Run`: o painel continua mostrando ligado.
 - O Windows documenta um limite de 260 caracteres para comandos em `Run`; um caminho maior seria gravado e talvez não executado.
 - A leitura da linha de comando é uma aproximação: um arquivo que existe mas não é um programa conta como válido, e uma linha sem aspas pode abrir um programa de um trecho anterior do caminho, como o Windows faria.
@@ -32,12 +36,19 @@ Ele não usa a rede, não lê a área de transferência, não captura teclado e 
 - O executável não é assinado.
 
 ## Como verificar
+- `tools\runtime-check.ps1 -CheckPersistence`: 50 ciclos de Debug, arquivo bloqueado, alterações rápidas e saída com fila pendente, com APPDATA e Registro isolados e sem usar teclado ou mouse. `-Diagnostics` também verifica os timers quando oculto e resume tempos de desenho. Veja [o procedimento](PERFORMANCE.md).
 - `cargo test`: parser, preservação, colisão de temporários, mutex, identificadores e liberação de GDI.
 - `tools\security-check.ps1` (Jorge fechado): segunda instância e comandos inválidos no app de verdade, sem teclado nem mouse.
 - `cargo audit`: dependências. A única direta é `windows-sys`.
 - Inicialização: `cargo test registry` usa o Registro de verdade, sempre numa chave `HKCU\Software\JorgeTheDuckTeste-…` apagada ao final.
 - `security-check.ps1` e `smoke.ps1` apontam o app para uma chave isolada, recusam um executável sem esse suporte e reprovam se a sua entrada `JorgeTheDuck` ou `DuckDebugging` mudar. O `security-check.ps1` também testa migração, reparo e o comando de ligar e desligar.
 - Em 22/12/2026, no Registro real: `security-check.ps1` passou e a chave `Run` (12 valores) ficou idêntica. O `smoke.ps1` com isolamento também passou, rodado do PowerShell do usuário (gestos pulados, sem `-Gestures`), sem acusar mudança na entrada de inicialização.
+
+## Diagnóstico opcional
+
+O diagnóstico vem desligado. Para uma execução investigativa, defina `JORGE_DIAGNOSTICS=1` no ambiente do processo antes de abri-lo e remova a variável ao terminar. Os arquivos ficam em `%APPDATA%\JorgeTheDuck\diagnostics-<pid>.log` e podem ser apagados com o Jorge fechado.
+
+Cada linha contém tempo relativo em microssegundos, tipo de evento e dois números: identificador de comando, etapa do Debug, visibilidade, estado de notificação do Windows, quantidade de controles ou duração de desenho, conforme o evento. Não inclui texto das perguntas, respostas, teclas, posição do mouse nem conteúdo de outros aplicativos. `tools\runtime-check.ps1 -Diagnostics` ativa isso somente para o processo de teste e copia o relatório para `target` antes de limpar a configuração temporária.
 
 ## Teste de login (manual)
 Em 22/12/2026, no Windows 11: com a opção ligada, o Jorge abriu sozinho no login seguinte, com uma única instância; desligada, a entrada saiu do Registro e ele não abriu no login posterior.
