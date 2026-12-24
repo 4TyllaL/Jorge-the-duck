@@ -36,6 +36,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_PICK: u32 = WM_APP + 6;
 /// Fecha se o painel ainda estiver inativo.
 const WM_CLOSE_IF_INACTIVE: u32 = WM_APP + 7;
+const WM_RELAYOUT: u32 = WM_APP + 10;
 
 const WIDTH: i32 = 232;
 const HEADER_H: i32 = 76;
@@ -74,6 +75,7 @@ pub struct Model {
     pub talk: usize,
     /// (id, rótulo) da ação do Modo Debug.
     pub debug: (usize, &'static str),
+    pub monitor: usize,
     /// (id, rótulo, escolhido) de Pequeno, Médio e Grande.
     pub sizes: [(usize, &'static str, bool); 3],
     /// (id, rótulo, escolhido) do comportamento.
@@ -83,6 +85,7 @@ pub struct Model {
     pub reset: usize,
     pub quit: usize,
     pub trash: bool,
+    pub saving: bool,
 }
 
 /// Posição de cada item e a altura total do painel.
@@ -98,13 +101,18 @@ pub fn layout(m: &Model) -> (Vec<Item>, i32) {
         rect: (left, y, inner, 32),
     });
     y += 38;
-    items.push(Item {
-        id: m.debug.0,
-        label: m.debug.1,
-        group: "",
-        kind: Kind::Segment { on: false },
-        rect: (left, y, inner, 26),
-    });
+    for (index, (id, label)) in [(m.debug.0, m.debug.1), (m.monitor, "Monitor")]
+        .into_iter()
+        .enumerate()
+    {
+        items.push(Item {
+            id,
+            label,
+            group: "",
+            kind: Kind::Segment { on: false },
+            rect: (left + index as i32 * (inner / 2), y, inner / 2, 26),
+        });
+    }
     y += 34;
     let seg = inner / 3;
     for (group, row) in [("Tamanho", m.sizes), ("Comportamento", m.modes)] {
@@ -149,6 +157,9 @@ pub fn layout(m: &Model) -> (Vec<Item>, i32) {
 impl Item {
     /// O que o leitor de tela anuncia.
     fn name(&self) -> String {
+        if self.label == "Monitor" {
+            return "Escolher monitor".into();
+        }
         if self.group.is_empty() {
             self.label.to_string()
         } else {
@@ -180,6 +191,7 @@ struct Panel {
     canvas: Canvas,
     items: Vec<Item>,
     trash: bool,
+    saving: bool,
     hover: Option<usize>,
     focus: Option<usize>,
     /// Quem estava em primeiro plano antes de o painel abrir.
@@ -270,7 +282,9 @@ impl Panel {
 
         let title = self.scaled((88, 18, WIDTH - 96, 22));
         self.text("Jorge the Duck", title, 16, true, INK, false);
-        let mood = if self.trash {
+        let mood = if self.saving {
+            "salvando ajustes..."
+        } else if self.trash {
             "modo trash. se vira."
         } else {
             "ouvindo seus bugs"
@@ -347,7 +361,9 @@ impl Panel {
                 *p |= 0xFF00_0000;
             }
         }
-        self.canvas.present(hwnd, pos);
+        if !self.canvas.present(hwnd, pos) {
+            crate::diagnostics::event("panel_present_failed", 0, 0);
+        }
     }
 }
 
@@ -366,7 +382,7 @@ unsafe fn choose(hwnd: HWND, owner: HWND, previous: HWND, id: usize) {
 }
 
 /// Abre o painel acima e à direita de `at`, sempre dentro da área útil.
-pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds, dpi: u32) {
+pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds) {
     let hinstance = GetModuleHandleW(null());
     let class = w("JorgeTheDuckPanel");
     let wc = WNDCLASSEXW {
@@ -380,21 +396,15 @@ pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds, dpi: u3
     // Repetir o registro só falha em silêncio.
     RegisterClassExW(&wc);
 
-    let dpi = dpi.max(96) as i32;
-    let (items, height) = layout(&model);
-    let (width, height) = (WIDTH * dpi / 96, height * dpi / 96);
-    let Some(canvas) = Canvas::new(width, height) else {
-        return;
-    };
     let hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         class.as_ptr(),
         w("Configurações do Jorge").as_ptr(),
         WS_POPUP | WS_CLIPCHILDREN,
-        0,
-        0,
-        width,
-        height,
+        at.x,
+        at.y,
+        1,
+        1,
         owner,
         null_mut(),
         hinstance,
@@ -403,11 +413,21 @@ pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds, dpi: u3
     if hwnd.is_null() {
         return;
     }
+    // The new window already belongs to the destination monitor. Query it,
+    // rather than borrowing the DPI of the duck on a different display.
+    let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as i32;
+    let (items, logical_height) = layout(&model);
+    let (width, height) = (WIDTH * dpi / 96, logical_height * dpi / 96);
+    let Some(canvas) = Canvas::new(width, height) else {
+        DestroyWindow(hwnd);
+        return;
+    };
     let state = Rc::new(RefCell::new(Panel {
         owner,
         canvas,
         items,
         trash: model.trash,
+        saving: model.saving,
         hover: None,
         focus: None,
         previous: GetForegroundWindow(),
@@ -434,6 +454,15 @@ pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds, dpi: u3
 }
 
 unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if matches!(
+        msg,
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_DPICHANGED
+            | windows_sys::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE
+            | windows_sys::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE
+    ) {
+        PostMessageW(hwnd, WM_RELAYOUT, 0, 0);
+        return 0;
+    }
     let Some(state) = win::window_state::<Panel>(hwnd) else {
         return DefWindowProcW(hwnd, msg, wp, lp);
     };
@@ -444,6 +473,56 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         )
     };
     match msg {
+        WM_RELAYOUT => {
+            let Some((width, height, dpi)) = state.try_borrow().ok().map(|p| {
+                let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as i32;
+                let logical_height = p
+                    .items
+                    .iter()
+                    .map(|item| item.rect.1 + item.rect.3)
+                    .max()
+                    .unwrap_or(HEADER_H)
+                    + 10;
+                (WIDTH * dpi / 96, logical_height * dpi / 96, dpi)
+            }) else {
+                return 0;
+            };
+            let mut rc: RECT = std::mem::zeroed();
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
+            let bounds = crate::system::bounds_at(POINT {
+                x: (rc.left + rc.right) / 2,
+                y: (rc.top + rc.bottom) / 2,
+            });
+            let position = bounds.clamp_rect(rc.left, rc.top, width, height);
+            let rectangles = {
+                let Ok(mut p) = state.try_borrow_mut() else {
+                    return 0;
+                };
+                if p.canvas.width != width || p.canvas.height != height {
+                    let Some(canvas) = Canvas::new(width, height) else {
+                        return 0;
+                    };
+                    p.canvas = canvas;
+                }
+                p.dpi = dpi;
+                p.draw(hwnd, Some(position));
+                p.items
+                    .iter()
+                    .map(|item| p.scaled(item.rect))
+                    .collect::<Vec<_>>()
+            };
+            for (index, &(x, y, w, h)) in rectangles.iter().enumerate() {
+                windows_sys::Win32::UI::WindowsAndMessaging::MoveWindow(
+                    GetDlgItem(hwnd, index as i32 + 1),
+                    x,
+                    y,
+                    w,
+                    h,
+                    0,
+                );
+            }
+            0
+        }
         WM_MOUSEMOVE => {
             let (x, y) = point();
             if let Ok(mut p) = state.try_borrow_mut() {
@@ -560,6 +639,7 @@ mod tests {
         Model {
             talk: 1,
             debug: (15, "Cancelar Debug"),
+            monitor: 40,
             sizes: [
                 (2, "Pequeno", false),
                 (3, "Médio", true),
@@ -585,6 +665,7 @@ mod tests {
             reset: 10,
             quit: 11,
             trash: false,
+            saving: false,
         }
     }
 
@@ -632,6 +713,7 @@ mod tests {
                 canvas,
                 items,
                 trash: false,
+                saving: false,
                 hover: None,
                 focus: Some(2),
                 previous: null_mut(),
@@ -716,6 +798,7 @@ mod tests {
         let model = Model {
             talk: 1,
             debug: (15, "Modo Debug"),
+            monitor: 40,
             sizes: [
                 (2, "Pequeno", false),
                 (3, "Médio", true),
@@ -730,6 +813,7 @@ mod tests {
             reset: 10,
             quit: 11,
             trash: false,
+            saving: false,
         };
         let (items, _) = layout(&model);
         let names: std::collections::HashSet<_> = items.iter().map(Item::name).collect();
@@ -746,6 +830,7 @@ mod tests {
         let model = Model {
             talk: 1,
             debug: (15, "Modo Debug"),
+            monitor: 40,
             sizes: [
                 (2, "Pequeno", false),
                 (3, "Médio", true),
@@ -756,9 +841,10 @@ mod tests {
             reset: 10,
             quit: 11,
             trash: false,
+            saving: false,
         };
         let (items, height) = layout(&model);
-        assert_eq!(items.len(), 15);
+        assert_eq!(items.len(), 16);
         for (i, a) in items.iter().enumerate() {
             let (x, y, w, h) = a.rect;
             assert!(

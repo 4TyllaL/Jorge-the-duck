@@ -84,6 +84,8 @@ impl Behavior {
 pub struct Config {
     pub x: Option<i32>,
     pub y: Option<i32>,
+    /// GDI device name of the chosen residence monitor. Missing means automatic.
+    pub monitor: Option<String>,
     pub always_on_top: bool,
     pub sound_enabled: bool,
     pub visible: bool,
@@ -102,6 +104,7 @@ impl Default for Config {
         Self {
             x: None,
             y: None,
+            monitor: None,
             always_on_top: true,
             sound_enabled: false, // Disabled by default per product brief.
             visible: true,
@@ -122,6 +125,9 @@ impl Config {
         }
         if let Some(y) = self.y {
             out.push_str(&format!("y={y}\n"));
+        }
+        if let Some(monitor) = &self.monitor {
+            out.push_str(&format!("monitor={monitor}\n"));
         }
         out.push_str(&format!("always_on_top={}\n", self.always_on_top));
         out.push_str(&format!("sound_enabled={}\n", self.sound_enabled));
@@ -165,6 +171,17 @@ impl Config {
             match key {
                 "x" => cfg.x = Some(coordinate()?),
                 "y" => cfg.y = Some(coordinate()?),
+                "monitor" => {
+                    let prefix = r"\\.\DISPLAY";
+                    if !val.strip_prefix(prefix).is_some_and(|suffix| {
+                        !suffix.is_empty()
+                            && suffix.len() <= 10
+                            && suffix.bytes().all(|b| b.is_ascii_digit())
+                    }) {
+                        return Err(bad("monitor inválido"));
+                    }
+                    cfg.monitor = Some(val.to_string());
+                }
                 "always_on_top" => cfg.always_on_top = flag()?,
                 "sound_enabled" => cfg.sound_enabled = flag()?,
                 "visible" => cfg.visible = flag()?,
@@ -185,6 +202,8 @@ impl Config {
                 _ => return Err(bad("chave desconhecida")),
             }
         }
+        // Sem o Modo Trash os palavrões não têm efeito: não aparecem ligados.
+        cfg.swearing &= cfg.trash_mode;
         Ok(cfg)
     }
 
@@ -261,17 +280,14 @@ impl Config {
         }
     }
 
-    /// Grava de forma atômica e só muda `self` se o disco aceitou.
-    pub fn commit<F>(&mut self, update: F) -> Result<(), String>
-    where
-        F: FnOnce(&mut Config),
-    {
-        let path = config_path_in(DATA_DIR).ok_or_else(|| {
+    /// Resolve o destino uma vez, antes de iniciar o worker de persistência.
+    pub fn path() -> Result<PathBuf, String> {
+        config_path_in(DATA_DIR).ok_or_else(|| {
             "Não foi possível localizar a pasta APPDATA para salvar a configuração.".to_string()
-        })?;
-        self.commit_to(&path, update)
+        })
     }
 
+    /// Grava de forma atômica e só muda `self` se o disco aceitou.
     pub fn commit_to<F>(&mut self, path: &Path, update: F) -> Result<(), String>
     where
         F: FnOnce(&mut Config),
@@ -685,6 +701,25 @@ fn write_run_value(key: &str, name: &str, exe: Option<&Path>) -> Result<(), Stri
 mod tests {
     use super::*;
 
+    #[test]
+    fn monitor_preference_is_optional_round_trips_and_rejects_malformed_names() {
+        assert!(Config::parse("x=12\ny=34\n").unwrap().monitor.is_none());
+        let config = Config {
+            monitor: Some(r"\\.\DISPLAY2".into()),
+            ..Config::default()
+        };
+        assert_eq!(Config::parse(&config.serialize()).unwrap(), config);
+        for invalid in [
+            "monitor=",
+            "monitor=DISPLAY2",
+            "monitor=\\\\.\\DISPLAYabc",
+            "monitor=\\\\.\\DISPLAY2=x",
+            "monitor=\\\\.\\DISPLAY2\nmonitor=\\\\.\\DISPLAY3",
+        ] {
+            assert!(Config::parse(invalid).is_err(), "{invalid}");
+        }
+    }
+
     struct TempDir(PathBuf);
     impl TempDir {
         fn new(name: &str) -> Self {
@@ -940,9 +975,26 @@ mod tests {
     }
 
     #[test]
+    fn swearing_saved_without_trash_mode_loads_as_off() {
+        // Versões anteriores gravavam essa combinação, que não tem efeito.
+        for raw in [
+            "trash_mode=false\nswearing=true\n",
+            "swearing=true\ntrash_mode=false\n",
+        ] {
+            assert!(!Config::parse(raw).unwrap().swearing, "{raw:?}");
+        }
+        assert!(
+            Config::parse("swearing=true\ntrash_mode=true\n")
+                .unwrap()
+                .swearing
+        );
+    }
+
+    #[test]
     fn swearing_is_off_until_asked_and_round_trips() {
         assert!(!Config::parse("trash_mode=true\n").unwrap().swearing);
         let cfg = Config {
+            trash_mode: true,
             swearing: true,
             ..Config::default()
         };

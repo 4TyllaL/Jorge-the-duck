@@ -68,6 +68,9 @@ fn item(id: usize, label: &str, checked: bool) -> Entry {
 
 fn entries(m: &Model, debug: Option<&Debug>) -> Vec<Entry> {
     let mut out = Vec::new();
+    if m.saving {
+        out.push(Entry::Note("Salvando preferências...".into()));
+    }
     if let Some(d) = debug {
         out.push(Entry::Note(d.question.clone()));
         out.push(item(d.next, "&Próximo passo", false));
@@ -78,6 +81,7 @@ fn entries(m: &Model, debug: Option<&Debug>) -> Vec<Entry> {
         out.push(Entry::Separator);
     }
     out.push(item(m.talk, "Falar comigo", false));
+    out.push(item(m.monitor, "&Escolher monitor", false));
     if debug.is_none() {
         out.push(item(m.debug.0, m.debug.1, false));
     }
@@ -155,6 +159,56 @@ pub unsafe fn show(owner: HWND, model: &Model, debug: Option<&Debug>, at: POINT)
     (id > 0).then_some(id as usize)
 }
 
+/// Select against one immutable snapshot, so a display change cannot retarget
+/// an index while the native menu is pumping messages.
+pub unsafe fn choose_monitor(
+    owner: HWND,
+    monitors: &[crate::system::Monitor],
+    selected: Option<&str>,
+    at: POINT,
+) -> Option<usize> {
+    if monitors.is_empty() {
+        return None;
+    }
+    let entries: Vec<_> = monitors
+        .iter()
+        .enumerate()
+        .map(|(index, monitor)| Entry::Item {
+            id: index + 1,
+            label: format!(
+                "Monitor {}{} — {}",
+                index + 1,
+                if monitor.primary { " (principal)" } else { "" },
+                monitor.device.trim_start_matches(r"\\.\")
+            ),
+            checked: selected == Some(monitor.device.as_str()),
+        })
+        .collect();
+    let menu = build(&entries);
+    if menu.is_null() {
+        return None;
+    }
+    let previous = GetForegroundWindow();
+    SetForegroundWindow(owner);
+    let id = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+        at.x,
+        at.y,
+        0,
+        owner,
+        null(),
+    );
+    PostMessageW(owner, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    if !previous.is_null() && GetForegroundWindow() == owner {
+        SetForegroundWindow(previous);
+    }
+    (id as usize)
+        .checked_sub(1)
+        .filter(|&index| index < monitors.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +217,7 @@ mod tests {
         Model {
             talk: 1,
             debug: (2, "Cancelar Debug"),
+            monitor: 40,
             sizes: [
                 (3, "Pequeno", false),
                 (4, "Médio", true),
@@ -188,6 +243,7 @@ mod tests {
             reset: 20,
             quit: 21,
             trash: false,
+            saving: false,
         }
     }
 

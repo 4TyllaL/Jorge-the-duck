@@ -10,7 +10,7 @@ use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4, NOTIFY_ICON_DATA_FLAGS,
+    NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4, NOTIFY_ICON_DATA_FLAGS,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, GetSystemMetrics, LoadImageW, HICON, ICONINFO, IMAGE_ICON,
@@ -24,9 +24,29 @@ use crate::sprite;
 pub const WM_TRAY: u32 = WM_APP + 1;
 const TRAY_UID: u32 = 1;
 
+/// Se o ícone já está na bandeja. No login ela pode não estar pronta ainda.
+#[derive(Debug, Default)]
+struct Registration {
+    done: bool,
+}
+
+impl Registration {
+    fn ensure(&mut self, add: impl FnOnce() -> bool) {
+        if !self.done {
+            self.done = add();
+        }
+    }
+
+    /// O Explorer reiniciou e levou os ícones junto.
+    fn lost(&mut self) {
+        self.done = false;
+    }
+}
+
 pub struct Tray {
     hwnd: HWND,
     icon: HICON,
+    registration: Registration,
 }
 
 impl Tray {
@@ -34,17 +54,33 @@ impl Tray {
         Tray {
             hwnd,
             icon: load_icon(),
+            registration: Registration::default(),
         }
     }
 
-    /// Add (or re-add after Explorer restarts) the tray icon.
-    pub unsafe fn show(&self, tip: &str) {
+    /// Põe o ícone na bandeja se ele ainda não estiver lá. Pode ser chamado de
+    /// tempos em tempos: depois de aceito, não faz nada.
+    pub unsafe fn ensure(&mut self, tip: &str) {
+        let mut registration = std::mem::take(&mut self.registration);
+        registration.ensure(|| self.show(tip));
+        self.registration = registration;
+    }
+
+    /// A barra de tarefas foi recriada: o ícone precisa entrar de novo.
+    pub unsafe fn restore(&mut self, tip: &str) {
+        self.registration.lost();
+        self.ensure(tip);
+    }
+
+    unsafe fn show(&self, tip: &str) -> bool {
         let mut nid = self.data(NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP, tip);
         nid.uCallbackMessage = WM_TRAY;
-        Shell_NotifyIconW(NIM_ADD, &nid);
+        if Shell_NotifyIconW(NIM_ADD, &nid) == 0 && Shell_NotifyIconW(NIM_MODIFY, &nid) == 0 {
+            return false;
+        }
         // Versão 4: o ícone passa a avisar quando é acionado pelo teclado.
         nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        Shell_NotifyIconW(NIM_SETVERSION, &nid);
+        Shell_NotifyIconW(NIM_SETVERSION, &nid) != 0
     }
 
     pub unsafe fn remove(&self) {
@@ -120,4 +156,35 @@ unsafe fn make_duck_icon() -> HICON {
     DeleteObject(mask);
     DeleteObject(color);
     icon
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tray_that_is_not_ready_is_tried_again_until_it_accepts() {
+        let mut registration = Registration::default();
+        let mut calls = 0;
+        for accepts in [false, false, true, true] {
+            registration.ensure(|| {
+                calls += 1;
+                accepts
+            });
+        }
+        assert_eq!(calls, 3, "insiste até entrar e depois para");
+    }
+
+    #[test]
+    fn a_restarted_explorer_gets_the_icon_again() {
+        let mut registration = Registration::default();
+        registration.ensure(|| true);
+        registration.lost();
+        let mut asked = false;
+        registration.ensure(|| {
+            asked = true;
+            true
+        });
+        assert!(asked);
+    }
 }

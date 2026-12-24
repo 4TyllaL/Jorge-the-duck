@@ -3,18 +3,122 @@
 
 use std::mem::{size_of, zeroed};
 
-use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Foundation::{BOOL, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO,
+    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUERY_USER_NOTIFICATION_STATE, QUNS_BUSY, QUNS_PRESENTATION_MODE,
     QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN,
+    GetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
 };
+
+#[derive(Debug, Clone)]
+pub struct Monitor {
+    pub device: String,
+    pub work: Bounds,
+    pub primary: bool,
+}
+
+/// Snapshot only: HMONITOR handles never survive a display-change event.
+pub unsafe fn monitors() -> Vec<Monitor> {
+    unsafe extern "system" fn collect(
+        handle: HMONITOR,
+        _: HDC,
+        _: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let mut info: MONITORINFOEXW = zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(handle, &mut info.monitorInfo) != 0 {
+            let r = info.monitorInfo.rcWork;
+            if r.right > r.left && r.bottom > r.top {
+                let len = info
+                    .szDevice
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(info.szDevice.len());
+                (*(data as *mut Vec<Monitor>)).push(Monitor {
+                    device: String::from_utf16_lossy(&info.szDevice[..len]),
+                    work: Bounds {
+                        left: r.left,
+                        top: r.top,
+                        right: r.right,
+                        bottom: r.bottom,
+                    },
+                    primary: info.monitorInfo.dwFlags & 1 != 0,
+                });
+            }
+        }
+        1
+    }
+    let mut monitors: Vec<Monitor> = Vec::new();
+    if EnumDisplayMonitors(
+        std::ptr::null_mut(),
+        std::ptr::null(),
+        Some(collect),
+        &mut monitors as *mut Vec<Monitor> as LPARAM,
+    ) == 0
+    {
+        monitors.clear();
+    }
+    monitors.sort_by(|a, b| b.primary.cmp(&a.primary).then(a.device.cmp(&b.device)));
+    monitors
+}
+
+/// Clamp to an actual work area, never the bounding box of all monitors.
+/// The caller can pass the visible sprite body instead of transparent padding.
+pub fn recover_rect(x: i32, y: i32, width: i32, height: i32, areas: &[Bounds]) -> (i32, i32) {
+    areas
+        .iter()
+        .map(|area| area.clamp_rect(x, y, width, height))
+        .min_by_key(|&(cx, cy)| {
+            let dx = i64::from(cx) - i64::from(x);
+            let dy = i64::from(cy) - i64::from(y);
+            dx * dx + dy * dy
+        })
+        .unwrap_or((x, y))
+}
+
+pub unsafe fn device_at(point: POINT) -> Option<String> {
+    monitors()
+        .into_iter()
+        .min_by_key(|monitor| {
+            let (x, y) = monitor.work.clamp_rect(point.x, point.y, 1, 1);
+            (i64::from(x) - i64::from(point.x)).pow(2) + (i64::from(y) - i64::from(point.y)).pow(2)
+        })
+        .map(|monitor| monitor.device)
+}
+
+pub fn recover_residence(
+    rect: Bounds,
+    preferred: Option<&str>,
+    saved: Option<(i32, i32)>,
+    monitors: &[Monitor],
+) -> (i32, i32) {
+    let selected = preferred.and_then(|device| monitors.iter().find(|m| m.device == device));
+    let center = (
+        (i64::from(rect.left) + i64::from(rect.right)) / 2,
+        (i64::from(rect.top) + i64::from(rect.bottom)) / 2,
+    );
+    let (x, y) = if selected.is_some_and(|m| {
+        center.0 < i64::from(m.work.left)
+            || center.0 >= i64::from(m.work.right)
+            || center.1 < i64::from(m.work.top)
+            || center.1 >= i64::from(m.work.bottom)
+    }) {
+        saved.unwrap_or((rect.left, rect.top))
+    } else {
+        (rect.left, rect.top)
+    };
+    let areas: Vec<_> = selected
+        .map(|m| vec![m.work])
+        .unwrap_or_else(|| monitors.iter().map(|m| m.work).collect());
+    recover_rect(x, y, rect.right - rect.left, rect.bottom - rect.top, &areas)
+}
 
 /// Monitor work-area rectangle (excludes taskbar/docked bars).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +157,9 @@ pub unsafe fn cursor() -> POINT {
 /// Jogo, vídeo em tela cheia ou apresentação: hora de sair da frente.
 pub unsafe fn fullscreen_app_running() -> bool {
     let mut state: QUERY_USER_NOTIFICATION_STATE = 0;
-    SHQueryUserNotificationState(&mut state) >= 0
+    let status = SHQueryUserNotificationState(&mut state);
+    crate::diagnostics::event("notification_state", state as i64, status as i64);
+    status >= 0
         && matches!(
             state,
             QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
@@ -64,7 +170,14 @@ pub unsafe fn fullscreen_app_running() -> bool {
 pub unsafe fn bounds_at(p: POINT) -> Bounds {
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut mi);
+    if GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+        return Bounds {
+            left: 0,
+            top: 0,
+            right: GetSystemMetrics(SM_CXSCREEN).max(1),
+            bottom: GetSystemMetrics(SM_CYSCREEN).max(1),
+        };
+    }
     let r = mi.rcWork;
     Bounds {
         left: r.left,
@@ -74,44 +187,62 @@ pub unsafe fn bounds_at(p: POINT) -> Bounds {
     }
 }
 
-/// Virtual screen bounds across all connected monitors.
-pub unsafe fn virtual_bounds() -> Bounds {
-    let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
-    let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    let w = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
-    let h = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
-    Bounds {
-        left,
-        top,
-        right: left + w,
-        bottom: top + h,
-    }
-}
-
-/// Clamp a saved window position into the virtual screen (keeping a grab margin),
-/// preventing a lost off-screen duck when a secondary monitor is disconnected.
-pub fn clamp_to_virtual(x: i32, y: i32, win_w: i32, win_h: i32, virt: Bounds) -> (i32, i32) {
-    let margin = 24;
-    let min_x = virt.left - win_w + margin;
-    let max_x = virt.right - margin;
-    let min_y = virt.top - win_h + margin;
-    let max_y = virt.bottom - margin;
-    let cx = if min_x <= max_x {
-        x.clamp(min_x, max_x)
-    } else {
-        virt.left
-    };
-    let cy = if min_y <= max_y {
-        y.clamp(min_y, max_y)
-    } else {
-        virt.top
-    };
-    (cx, cy)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_residence_falls_back_and_returns_without_changing_saved_position() {
+        let primary = Monitor {
+            device: r"\\.\DISPLAY1".into(),
+            primary: true,
+            work: Bounds {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1040,
+            },
+        };
+        let secondary = Monitor {
+            device: r"\\.\DISPLAY2".into(),
+            primary: false,
+            work: Bounds {
+                left: -1280,
+                top: -1024,
+                right: 0,
+                bottom: 0,
+            },
+        };
+        let original = Bounds {
+            left: -900,
+            top: -800,
+            right: -788,
+            bottom: -692,
+        };
+        let saved = Some((original.left, original.top));
+        let fallback = recover_residence(
+            original,
+            Some(&secondary.device),
+            saved,
+            std::slice::from_ref(&primary),
+        );
+        assert_eq!(fallback, (0, 0));
+        let temporary = Bounds {
+            left: fallback.0,
+            top: fallback.1,
+            right: fallback.0 + 112,
+            bottom: fallback.1 + 108,
+        };
+        assert_eq!(
+            recover_residence(
+                temporary,
+                Some(&secondary.device),
+                saved,
+                &[primary, secondary.clone()]
+            ),
+            (-900, -800)
+        );
+    }
 
     #[test]
     fn clamps_inside_monitor_work_area() {
@@ -125,16 +256,28 @@ mod tests {
     }
 
     #[test]
-    fn clamp_to_virtual_supports_negative_secondary_monitor() {
-        let virt = Bounds {
-            left: -1920,
+    fn recovery_handles_l_shaped_gaps_and_negative_coordinates() {
+        let main = Bounds {
+            left: 0,
             top: 0,
             right: 1920,
-            bottom: 1080,
+            bottom: 1040,
         };
-        assert_eq!(
-            clamp_to_virtual(-2500, 100, 144, 128, virt),
-            (-1920 - 144 + 24, 100)
+        let above_left = Bounds {
+            left: -1280,
+            top: -1024,
+            right: 0,
+            bottom: 0,
+        };
+        let areas = [main, above_left];
+        let (x, y) = recover_rect(-800, 300, 112, 108, &areas);
+        assert!(
+            areas.iter().any(|a| a.clamp_rect(x, y, 112, 108) == (x, y)),
+            "gap recovery must reach a real monitor"
         );
+        assert_eq!(recover_rect(-1000, -800, 112, 108, &areas), (-1000, -800));
+        assert_eq!(recover_rect(-2500, 100, 112, 108, &[main]), (0, 100));
+        assert_eq!(recover_rect(4000, 3000, 112, 108, &[main]), (1808, 932));
+        assert_eq!(recover_rect(-20, 40, 112, 108, &[]), (-20, 40));
     }
 }

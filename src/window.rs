@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -25,10 +25,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MSG, SPI_SETWORKAREA,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, WM_CAPTURECHANGED, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    SW_SHOWNOACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::audio;
@@ -37,7 +37,7 @@ use crate::bubble::{
     WM_DEBUG_ACTION,
 };
 use crate::config::{self, Behavior, Config, Size};
-use crate::debug_mode::{DebugExpression, DebugSession};
+use crate::debug_mode::{DebugExpression, DebugSession, DebugStep};
 use crate::dialogue::DialogueState;
 use crate::duck::{DuckMood, DuckState};
 use crate::flyout;
@@ -45,6 +45,7 @@ use crate::gfx::Canvas;
 use crate::input::{InputState, MoveAction, PointerMode, ReleaseAction, BASE_DRAG_THRESHOLD_PX};
 use crate::instance::{self, Instance};
 use crate::menu;
+use crate::persistence::{Change, Persistence, Request};
 use crate::physics::{DuckPhysics, StepCtx};
 use crate::roam::{self, Roam};
 use crate::sprite::{self, Face, Pose, SPRITE_H, SPRITE_W};
@@ -57,10 +58,19 @@ const NIN_KEYSELECT: u32 = 0x0401;
 const TIMER_ACTIVE_ID: usize = 1;
 const TIMER_ACTIVE_MS: u32 = 16; // ~60 fps ONLY while physics or bubble is active.
 const TIMER_IDLE_ID: usize = 2;
-/// Olha de tempos em tempos se há algo em tela cheia.
+const TRAY_TIP: &str = "Jorge the Duck";
+/// Olha de tempos em tempos se há algo em tela cheia e se falta o ícone da bandeja.
 const TIMER_FULLSCREEN_ID: usize = 3;
 /// Passinhos e manias do pato.
 const TIMER_ROAM_ID: usize = 4;
+/// Runs only while a filesystem acknowledgement is pending.
+const TIMER_SAVE_ID: usize = 5;
+const WM_REFRESH_LAYOUT: u32 = 0x8000 + 9;
+pub(super) const WM_REFRESH_BUBBLE: u32 = 0x8000 + 11;
+
+#[path = "commands.rs"]
+mod commands;
+use commands::*;
 
 /// Transparent logical padding around the 36x32 duck so squash/stretch,
 /// elastic bounce overshoot, and strong throw leans never clip the window edge.
@@ -76,26 +86,6 @@ const SOLE_LOG_Y: usize = 31;
 const EDGE_LOG_X: usize = PAD_LOG_X + 4;
 const EDGE_LOG_Y: usize = PAD_LOG_Y + 4;
 
-const IDM_TALK: usize = 1001;
-const IDM_TRASH: usize = 1002;
-const IDM_TOPMOST: usize = 1003;
-const IDM_SOUND: usize = 1004;
-const IDM_VISIBLE: usize = 1005;
-const IDM_STARTUP: usize = 1006;
-const IDM_RESET_POS: usize = 1007;
-const IDM_QUIT: usize = 1008;
-const IDM_SIZE_SMALL: usize = 1009;
-const IDM_SIZE_MEDIUM: usize = 1010;
-const IDM_SIZE_LARGE: usize = 1011;
-const IDM_STATUE: usize = 1012;
-const IDM_WALKER: usize = 1013;
-const IDM_EXPLORER: usize = 1014;
-const IDM_DEBUG_START: usize = 1015;
-const IDM_DEBUG_NEXT: usize = 1016;
-const IDM_DEBUG_BACK: usize = 1017;
-const IDM_DEBUG_CANCEL: usize = 1018;
-const IDM_SWEAR: usize = 1019;
-
 /// Exact integer nearest-neighbor pixel scale for a DPI value (zero fractional blur).
 fn pixel_scale_for_dpi(dpi: u32, size: Size) -> usize {
     let f = dpi.max(96) as f32 / 96.0;
@@ -109,8 +99,15 @@ fn window_size_for_scale(pixel_scale: usize) -> (i32, i32) {
     )
 }
 
+fn background_timers(config: &Config, hidden_for_fullscreen: bool) -> (bool, bool) {
+    let visible = config.visible && !hidden_for_fullscreen;
+    (visible, visible && config.behavior != Behavior::Statue)
+}
+
 struct AppState {
     config: Config,
+    persistence: Persistence,
+    closing_since: Option<Instant>,
     duck: DuckState,
     physics: DuckPhysics,
     input: InputState,
@@ -122,6 +119,8 @@ struct AppState {
     pixel_scale: usize,
     last_render: Option<(Pose, Face, i32, i32)>,
     active_timer_running: bool,
+    idle_timer_running: bool,
+    roam_timer_running: bool,
     last_active_tick: Instant,
     last_idle_tick: Instant,
     last_drag_tick: Instant,
@@ -156,6 +155,7 @@ impl AppState {
     }
 
     unsafe fn render_duck(&mut self, hwnd: HWND, force: bool) {
+        let started = Instant::now();
         let dpi = GetDpiForWindow(hwnd).max(96);
         self.ensure_canvas(dpi);
 
@@ -201,12 +201,19 @@ impl AppState {
             };
             let grid = sprite::squash(&sprite::compose(pose, face), rows);
             sprite::draw_grid_bgra(&grid, &mut dst, lean);
-            canvas.present(hwnd, None);
-            self.last_render = Some(key);
+            if canvas.present(hwnd, None) {
+                self.last_render = Some(key);
+            } else {
+                crate::diagnostics::event("render_failed", 0, 0);
+            }
+            crate::diagnostics::event("render_us", started.elapsed().as_micros() as i64, 0);
         }
     }
 
     unsafe fn show_bubble(&mut self, hwnd: HWND, text: &str) {
+        if !self.config.visible || self.hidden_for_fullscreen {
+            return;
+        }
         let mut rc = RECT {
             left: 0,
             top: 0,
@@ -227,6 +234,16 @@ impl AppState {
     }
 
     unsafe fn show_debug_bubble(&mut self, hwnd: HWND) {
+        if !self.config.visible || self.hidden_for_fullscreen {
+            return;
+        }
+        let step = match self.debug_session.step() {
+            DebugStep::Inactive => 0,
+            DebugStep::Intro => 1,
+            DebugStep::Question(index) => index as i64 + 2,
+            DebugStep::Conclusion => 7,
+        };
+        crate::diagnostics::event("debug_step", step, self.bubble.is_visible() as i64);
         let trash = self.config.trash_mode;
         let (Some(body), Some(accessible)) = (
             self.debug_session.text(trash),
@@ -266,14 +283,54 @@ impl AppState {
     }
 
     unsafe fn set_active_timer(&mut self, hwnd: HWND, running: bool) {
+        let running = running && self.config.visible && !self.hidden_for_fullscreen;
         if running && !self.active_timer_running {
             self.last_active_tick = Instant::now();
-            SetTimer(hwnd, TIMER_ACTIVE_ID, TIMER_ACTIVE_MS, None);
-            self.active_timer_running = true;
+            self.active_timer_running = SetTimer(hwnd, TIMER_ACTIVE_ID, TIMER_ACTIVE_MS, None) != 0;
         } else if !running && self.active_timer_running {
             KillTimer(hwnd, TIMER_ACTIVE_ID);
             self.active_timer_running = false;
         }
+    }
+
+    /// Hidden ducks do not animate; Statue needs no autonomous behavior timer.
+    unsafe fn sync_background_timers(&mut self, hwnd: HWND) {
+        let (visible, roam) = background_timers(&self.config, self.hidden_for_fullscreen);
+        if visible != self.idle_timer_running {
+            if visible {
+                self.last_idle_tick = Instant::now();
+                self.idle_timer_running = SetTimer(hwnd, TIMER_IDLE_ID, 1200, None) != 0;
+            } else {
+                KillTimer(hwnd, TIMER_IDLE_ID);
+                self.idle_timer_running = false;
+            }
+        }
+        if roam != self.roam_timer_running {
+            if roam {
+                self.last_roam_tick = Instant::now();
+                self.roam_timer_running = SetTimer(hwnd, TIMER_ROAM_ID, 250, None) != 0;
+            } else {
+                KillTimer(hwnd, TIMER_ROAM_ID);
+                self.roam_timer_running = false;
+            }
+        }
+        if !visible {
+            self.set_active_timer(hwnd, false);
+        }
+    }
+
+    unsafe fn queue_save(&mut self, hwnd: HWND, request: Request) -> Result<(), String> {
+        if self.closing_since.is_some() {
+            return Err("O Jorge está terminando de salvar antes de sair. Aguarde.".into());
+        }
+        if SetTimer(hwnd, TIMER_SAVE_ID, 16, None) == 0 {
+            return Err("Não foi possível acompanhar a gravação. Tente novamente.".into());
+        }
+        let result = self.persistence.submit(request);
+        if !self.persistence.pending() {
+            KillTimer(hwnd, TIMER_SAVE_ID);
+        }
+        result
     }
 
     /// Deixa o pato cair até a barra de tarefas (abrir, mostrar, reposicionar).
@@ -294,6 +351,8 @@ impl AppState {
             return;
         }
         self.hidden_for_fullscreen = hide;
+        crate::diagnostics::event("fullscreen_hidden", hide as i64, 0);
+        self.sync_background_timers(hwnd);
         if !self.config.visible {
             return;
         }
@@ -305,6 +364,9 @@ impl AppState {
         } else {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             self.drop_to_floor(hwnd);
+            if self.debug_session.is_active() {
+                self.show_debug_bubble(hwnd);
+            }
         }
     }
 
@@ -397,17 +459,16 @@ impl AppState {
     /// Monitores ou barra de tarefas mudaram: volta para dentro e assenta, sem
     /// trocar o lugar salvo (o monitor pode voltar).
     unsafe fn resettle(&mut self, hwnd: HWND) {
-        if self.input.mode() != PointerMode::Idle {
-            return;
-        }
-        self.clamp_into_work_area(hwnd);
+        self.cancel_interaction();
+        self.clamp_into_work_area(hwnd, true);
         self.save_on_settle = false;
-        if self.config.visible {
+        if self.config.visible && !self.hidden_for_fullscreen {
             self.drop_to_floor(hwnd);
         }
+        self.reposition_bubble(hwnd);
     }
 
-    unsafe fn clamp_into_work_area(&mut self, hwnd: HWND) {
+    unsafe fn clamp_into_work_area(&mut self, hwnd: HWND, restore_preferred: bool) {
         let mut rc = RECT {
             left: 0,
             top: 0,
@@ -417,12 +478,57 @@ impl AppState {
         GetWindowRect(hwnd, &mut rc);
         let w = rc.right - rc.left;
         let h = rc.bottom - rc.top;
-        let virt = system::virtual_bounds();
-        let (cx, cy) = system::clamp_to_virtual(rc.left, rc.top, w, h, virt);
+        let monitors = system::monitors();
+        let side = (EDGE_LOG_X * self.pixel_scale) as i32;
+        let top = (EDGE_LOG_Y * self.pixel_scale) as i32;
+        let sole = ((PAD_LOG_Y + SOLE_LOG_Y) * self.pixel_scale) as i32;
+        let body = system::Bounds {
+            left: rc.left + side,
+            top: rc.top + top,
+            right: rc.left + side + (w - 2 * side).max(1),
+            bottom: rc.top + top + (sole - top).min(h).max(1),
+        };
+        let saved_body = self
+            .config
+            .x
+            .zip(self.config.y)
+            .map(|(x, y)| (x + side, y + top));
+        let (bx, by) = system::recover_residence(
+            body,
+            if restore_preferred {
+                self.config.monitor.as_deref()
+            } else {
+                None
+            },
+            saved_body,
+            &monitors,
+        );
+        let (cx, cy) = (bx - side, by - top);
         self.physics.set_position(cx as f32, cy as f32);
+        self.roam.set_home(cx as f32);
         if cx != rc.left || cy != rc.top {
             SetWindowPos(hwnd, null_mut(), cx, cy, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
         }
+    }
+
+    unsafe fn reposition_bubble(&mut self, hwnd: HWND) {
+        if !self.config.visible || self.hidden_for_fullscreen {
+            return;
+        }
+        let mut rect: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut rect);
+        let anchor = (
+            (rect.left + rect.right) / 2,
+            rect.top + (PAD_LOG_Y * self.pixel_scale) as i32,
+        );
+        self.bubble.reposition(
+            anchor,
+            system::bounds_at(POINT {
+                x: anchor.0,
+                y: anchor.1,
+            }),
+            GetDpiForWindow(hwnd).max(96),
+        );
     }
 }
 
@@ -445,6 +551,16 @@ pub fn run() {
         }
 
         let (cfg, config_warning) = Config::load();
+        if let Err(error) = crate::diagnostics::init() {
+            win::warn_user(null_mut(), &error);
+        }
+        let persistence = match Persistence::new(cfg.clone(), Config::path()) {
+            Ok(writer) => writer,
+            Err(error) => {
+                win::warn_user(null_mut(), &error);
+                return;
+            }
+        };
         let initial_visible = cfg.visible;
         let initial_topmost = cfg.always_on_top;
 
@@ -465,16 +581,31 @@ pub fn run() {
             lpszClassName: class_name.as_ptr(),
             hIconSm: null_mut(),
         };
-        RegisterClassExW(&wc);
+        if RegisterClassExW(&wc) == 0 {
+            win::warn_user(null_mut(), "Não foi possível registrar a janela do Jorge.");
+            return;
+        }
 
         let dpi = GetDpiForSystem().max(96);
         let pixel_scale = pixel_scale_for_dpi(dpi, cfg.size);
         let (win_w, win_h) = window_size_for_scale(pixel_scale);
-        let virt = system::virtual_bounds();
-        let work = system::bounds_at(POINT { x: 0, y: 0 });
+        let monitors = system::monitors();
+        let preferred = cfg
+            .monitor
+            .as_deref()
+            .and_then(|device| monitors.iter().find(|m| m.device == device));
+        let work = preferred
+            .or_else(|| monitors.first())
+            .map(|m| m.work)
+            .unwrap_or_else(|| system::bounds_at(POINT { x: 0, y: 0 }));
 
         let (x, y) = match (cfg.x, cfg.y) {
-            (Some(sx), Some(sy)) => system::clamp_to_virtual(sx, sy, win_w, win_h, virt),
+            (Some(sx), Some(sy)) => {
+                let areas: Vec<_> = preferred
+                    .map(|m| vec![m.work])
+                    .unwrap_or_else(|| monitors.iter().map(|m| m.work).collect());
+                system::recover_rect(sx, sy, win_w, win_h, &areas)
+            }
             _ => work.default_duck_pos(win_w, win_h, 12),
         };
 
@@ -502,17 +633,23 @@ pub fn run() {
             null(),
         );
         if hwnd.is_null() {
+            win::warn_user(null_mut(), "Não foi possível criar a janela do Jorge.");
             return;
         }
 
         let bubble = Bubble::new(hwnd, hinstance, initial_topmost);
-        let tray = Tray::new(hwnd);
-        tray.show("Jorge the Duck");
+        // No login a bandeja pode não estar pronta: o Jorge abre assim mesmo e o
+        // timer de tela cheia tenta de novo a cada segundo.
+        let mut tray = Tray::new(hwnd);
+        tray.ensure(TRAY_TIP);
         let msg_taskbar_created = RegisterWindowMessageW(w("TaskbarCreated").as_ptr());
 
         let now = Instant::now();
+        let save_initial_position = cfg.monitor.is_none();
         let state = Rc::new(RefCell::new(AppState {
             config: cfg,
+            persistence,
+            closing_since: None,
             duck: DuckState::default(),
             physics: DuckPhysics::new(x as f32, y as f32),
             input: InputState::default(),
@@ -524,6 +661,8 @@ pub fn run() {
             pixel_scale,
             last_render: None,
             active_timer_running: false,
+            idle_timer_running: false,
+            roam_timer_running: false,
             last_active_tick: now,
             last_idle_tick: now,
             last_drag_tick: now,
@@ -533,7 +672,7 @@ pub fn run() {
             hidden_for_fullscreen: false,
             roam: Roam::new(x as f32, std::process::id()),
             last_roam_tick: now,
-            save_on_settle: true,
+            save_on_settle: save_initial_position,
             return_after_fall: false,
             tray_right_click: false,
         }));
@@ -545,12 +684,19 @@ pub fn run() {
             st.debug_session.swearing = swearing;
         }
         win::set_window_state(hwnd, Rc::clone(&state));
-        SetTimer(hwnd, TIMER_FULLSCREEN_ID, 1000, None);
-        SetTimer(hwnd, TIMER_ROAM_ID, 250, None);
+        if SetTimer(hwnd, TIMER_FULLSCREEN_ID, 1000, None) == 0 {
+            win::warn_user(
+                hwnd,
+                "Não foi possível iniciar o acompanhamento de tela cheia.",
+            );
+            DestroyWindow(hwnd);
+            return;
+        }
+        state.borrow_mut().sync_background_timers(hwnd);
         state.borrow_mut().render_duck(hwnd, true);
+        state.borrow_mut().clamp_into_work_area(hwnd, true);
         if initial_visible {
             state.borrow_mut().drop_to_floor(hwnd);
-            SetTimer(hwnd, TIMER_IDLE_ID, 1600, None);
         }
 
         if let Some(warning) = config_warning {
@@ -558,338 +704,76 @@ pub fn run() {
         }
 
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-}
-
-fn panel_model(config: &Config, debug_active: bool) -> flyout::Model {
-    let size = |id, size: Size, label| (id, label, config.size == size);
-    let debug = if debug_active {
-        (IDM_DEBUG_CANCEL, "Cancelar Debug")
-    } else {
-        (IDM_DEBUG_START, "Modo Debug")
-    };
-    flyout::Model {
-        talk: IDM_TALK,
-        debug,
-        sizes: [
-            size(IDM_SIZE_SMALL, Size::Small, "Pequeno"),
-            size(IDM_SIZE_MEDIUM, Size::Medium, "Médio"),
-            size(IDM_SIZE_LARGE, Size::Large, "Grande"),
-        ],
-        modes: [
-            (IDM_STATUE, "Estátua", config.behavior == Behavior::Statue),
-            (IDM_WALKER, "Passeador", config.behavior == Behavior::Walker),
-            (
-                IDM_EXPLORER,
-                "Explorador",
-                config.behavior == Behavior::Explorer,
-            ),
-        ],
-        switches: vec![
-            (IDM_TRASH, "Modo Trash", config.trash_mode),
-            (IDM_SWEAR, "Palavrões", config.swearing),
-            (IDM_TOPMOST, "Sempre no topo", config.always_on_top),
-            (IDM_SOUND, "Som", config.sound_enabled),
-            (IDM_VISIBLE, "Mostrar Jorge", config.visible),
-            (
-                IDM_STARTUP,
-                "Iniciar com o Windows",
-                config::is_startup_enabled(),
-            ),
-        ],
-        reset: IDM_RESET_POS,
-        quit: IDM_QUIT,
-        trash: config.trash_mode,
-    }
-}
-
-/// Abre os controles: o painel desenhado, ou o menu nativo quando pedido pelo
-/// teclado ou quando há leitor de tela.
-unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>, keyboard: bool) {
-    let (model, debug) = {
-        let Ok(st) = state_rc.try_borrow() else {
-            return;
-        };
-        let session = &st.debug_session;
-        let debug = session
-            .accessible_text(st.config.trash_mode)
-            .map(|question| menu::Debug {
-                question,
-                next: IDM_DEBUG_NEXT,
-                back: session.can_go_back().then_some(IDM_DEBUG_BACK),
-            });
-        (panel_model(&st.config, session.is_active()), debug)
-    };
-    let at = system::cursor();
-    if keyboard || menu::screen_reader_running() {
-        if let Some(id) = menu::show(hwnd, &model, debug.as_ref(), at) {
-            handle_command(hwnd, state_rc, id);
-        }
-    } else {
-        flyout::open(
-            hwnd,
-            model,
-            at,
-            system::bounds_at(at),
-            GetDpiForWindow(hwnd),
-        );
-    }
-}
-
-/// O comando de um `WM_COMMAND` recebido pela janela. Qualquer programa do
-/// usuário pode mandar mensagens: só passa exatamente o que o painel envia.
-fn command_id(wparam: usize, lparam: isize) -> Option<usize> {
-    (lparam == 0 && (IDM_TALK..=IDM_SWEAR).contains(&wparam)).then_some(wparam)
-}
-
-unsafe fn handle_command(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>, id: usize) {
-    match id {
-        IDM_TALK => {
-            let mut st = state_rc.borrow_mut();
-            if !st.config.visible {
-                if let Err(err) = st.config.commit(|c| c.visible = true) {
-                    drop(st);
-                    win::warn_user(hwnd, &err);
-                    return;
+        loop {
+            match GetMessageW(&mut msg, null_mut(), 0, 0) {
+                -1 => {
+                    win::warn_user(
+                        hwnd,
+                        "O Windows interrompeu o recebimento de eventos do Jorge.",
+                    );
+                    DestroyWindow(hwnd);
+                    break;
                 }
-                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                SetTimer(hwnd, TIMER_IDLE_ID, 1200, None);
-            }
-            if st.debug_session.is_active() {
-                st.roam.interrupt();
-                st.render_duck(hwnd, false);
-                st.show_debug_bubble(hwnd);
-                return;
-            }
-            let trash = st.config.trash_mode;
-            st.duck.note_talk(trash);
-            st.roam.interrupt();
-            let tier = st.duck.irritation_tier();
-            let line = st.dialogue.next_talk(trash, tier);
-            // Pulinho ao falar.
-            let k = st.pixel_scale as f32;
-            st.physics.hop(k);
-            st.duck.start_fall();
-            st.render_duck(hwnd, false);
-            st.show_bubble(hwnd, line);
-            st.set_active_timer(hwnd, true);
-        }
-        IDM_DEBUG_START => {
-            let mut st = state_rc.borrow_mut();
-            if !st.config.visible {
-                if let Err(err) = st.config.commit(|c| c.visible = true) {
-                    drop(st);
-                    win::warn_user(hwnd, &err);
-                    return;
+                0 => break,
+                _ => {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
                 }
-                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                SetTimer(hwnd, TIMER_IDLE_ID, 1200, None);
-            }
-            st.dialogue.clear();
-            st.roam.interrupt();
-            st.debug_session.start();
-            st.duck.mood = DuckMood::Listening;
-            st.render_duck(hwnd, false);
-            st.show_debug_bubble(hwnd);
-        }
-        IDM_DEBUG_NEXT => {
-            let mut st = state_rc.borrow_mut();
-            st.debug_session.next();
-            if st.debug_session.is_active() {
-                st.render_duck(hwnd, false);
-                st.show_debug_bubble(hwnd);
-            } else {
-                st.bubble.hide();
-                st.duck.mood = DuckMood::Idle;
-                st.render_duck(hwnd, false);
             }
         }
-        IDM_DEBUG_BACK => {
-            let mut st = state_rc.borrow_mut();
-            if st.debug_session.back() {
-                st.render_duck(hwnd, false);
-                st.show_debug_bubble(hwnd);
+    }
+}
+
+unsafe fn poll_save(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>) {
+    let completion = state_rc.borrow_mut().persistence.poll();
+    let mut warning = None;
+    match completion {
+        Ok(Some(done)) => match done.result {
+            Ok(config) => {
+                let previous = {
+                    let mut st = state_rc.borrow_mut();
+                    std::mem::replace(&mut st.config, config)
+                };
+                if done.command != 0 {
+                    apply_command(hwnd, state_rc, done.command, &previous);
+                }
+                state_rc.borrow_mut().sync_background_timers(hwnd);
             }
+            Err(error) => {
+                let mut st = state_rc.borrow_mut();
+                st.closing_since = None;
+                if done.command != 0 || !st.config.locked {
+                    warning = Some(error);
+                }
+            }
+        },
+        Err(error) => {
+            state_rc.borrow_mut().closing_since = None;
+            warning = Some(error);
         }
-        IDM_DEBUG_CANCEL => {
-            let mut st = state_rc.borrow_mut();
-            st.debug_session.cancel();
-            st.bubble.hide();
-            st.duck.mood = DuckMood::Idle;
-            st.render_duck(hwnd, false);
+        Ok(None) => {}
+    }
+    let close = {
+        let mut st = state_rc.borrow_mut();
+        let pending = st.persistence.pending();
+        if !pending {
+            KillTimer(hwnd, TIMER_SAVE_ID);
         }
-        IDM_TRASH => {
-            let mut st = state_rc.borrow_mut();
-            let next = !st.config.trash_mode;
-            if let Err(err) = st.config.commit(|c| c.trash_mode = next) {
-                drop(st);
-                win::warn_user(hwnd, &err);
-                return;
-            }
-            if !next {
-                st.duck.irritation = 0.0;
-            }
-            st.render_duck(hwnd, false);
-            if st.debug_session.is_active() {
-                st.show_debug_bubble(hwnd);
-            }
+        if st
+            .closing_since
+            .is_some_and(|since| since.elapsed() >= Duration::from_secs(2))
+            && pending
+        {
+            st.closing_since = None;
+            warning = Some("A gravação ainda não terminou. O Jorge continua aberto para preservar suas alterações. Tente sair novamente após a conclusão.".into());
         }
-        IDM_SWEAR => {
-            let mut st = state_rc.borrow_mut();
-            let next = !st.config.swearing;
-            // Ligar palavrões sem o Modo Trash não faria nada: liga os dois.
-            if let Err(err) = st.config.commit(|c| {
-                c.swearing = next;
-                c.trash_mode |= next;
-            }) {
-                drop(st);
-                win::warn_user(hwnd, &err);
-                return;
-            }
-            st.dialogue.swearing = next;
-            st.debug_session.swearing = next;
-            st.render_duck(hwnd, false);
-            if st.debug_session.is_active() {
-                st.show_debug_bubble(hwnd);
-            }
-        }
-        IDM_TOPMOST => {
-            let mut st = state_rc.borrow_mut();
-            let next = !st.config.always_on_top;
-            if let Err(err) = st.config.commit(|c| c.always_on_top = next) {
-                drop(st);
-                win::warn_user(hwnd, &err);
-                return;
-            }
-            let after = if next { HWND_TOPMOST } else { HWND_NOTOPMOST };
-            SetWindowPos(
-                hwnd,
-                after,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-            st.bubble.set_topmost(next);
-        }
-        IDM_SOUND => {
-            let mut st = state_rc.borrow_mut();
-            let next = !st.config.sound_enabled;
-            if let Err(err) = st.config.commit(|c| c.sound_enabled = next) {
-                drop(st);
-                win::warn_user(hwnd, &err);
-            }
-        }
-        IDM_VISIBLE => {
-            let mut st = state_rc.borrow_mut();
-            let next = !st.config.visible;
-            if let Err(err) = st.config.commit(|c| c.visible = next) {
-                drop(st);
-                win::warn_user(hwnd, &err);
-                return;
-            }
-            if next {
-                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                st.render_duck(hwnd, true);
-                st.drop_to_floor(hwnd);
-                SetTimer(hwnd, TIMER_IDLE_ID, 1200, None);
-            } else {
-                st.cancel_interaction();
-                st.debug_session.cancel();
-                st.bubble.hide();
-                st.dialogue.clear();
-                st.set_active_timer(hwnd, false);
-                KillTimer(hwnd, TIMER_IDLE_ID);
-                ShowWindow(hwnd, SW_HIDE);
-            }
-        }
-        IDM_STARTUP => {
-            let next = !config::is_startup_enabled();
-            if let Err(err) = config::set_startup_enabled(next) {
-                win::warn_user(hwnd, &err);
-            }
-        }
-        IDM_RESET_POS => {
-            let mut st = state_rc.borrow_mut();
-            let dpi = GetDpiForWindow(hwnd).max(96);
-            let scale = pixel_scale_for_dpi(dpi, st.config.size);
-            let (win_w, win_h) = window_size_for_scale(scale);
-            let work = system::bounds_at(POINT { x: 0, y: 0 });
-            let (x, y) = work.default_duck_pos(win_w, win_h, 12);
-            if let Err(err) = st.config.commit(|c| {
-                c.x = Some(x);
-                c.y = Some(y);
-                c.visible = true;
-            }) {
-                drop(st);
-                win::warn_user(hwnd, &err);
-                return;
-            }
-            SetWindowPos(
-                hwnd,
-                null_mut(),
-                x,
-                y,
-                win_w,
-                win_h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-            st.render_duck(hwnd, true);
-            st.roam.set_home(x as f32);
-            st.drop_to_floor(hwnd);
-            SetTimer(hwnd, TIMER_IDLE_ID, 1200, None);
-        }
-        IDM_SIZE_SMALL | IDM_SIZE_MEDIUM | IDM_SIZE_LARGE => {
-            let size = match id {
-                IDM_SIZE_SMALL => Size::Small,
-                IDM_SIZE_LARGE => Size::Large,
-                _ => Size::Medium,
-            };
-            let mut st = state_rc.borrow_mut();
-            if let Err(err) = st.config.commit(|c| c.size = size) {
-                drop(st);
-                win::warn_user(hwnd, &err);
-                return;
-            }
-            // Troca de tamanho mantendo o centro; depois ele assenta no chão.
-            let mut rc: RECT = std::mem::zeroed();
-            GetWindowRect(hwnd, &mut rc);
-            let scale = pixel_scale_for_dpi(GetDpiForWindow(hwnd).max(96), size);
-            let (win_w, win_h) = window_size_for_scale(scale);
-            let x = (rc.left + rc.right - win_w) / 2;
-            SetWindowPos(hwnd, null_mut(), x, rc.top, win_w, win_h, SWP_NOACTIVATE);
-            st.bubble.hide();
-            st.dialogue.clear();
-            st.render_duck(hwnd, true);
-            if st.config.visible {
-                st.drop_to_floor(hwnd);
-            }
-        }
-        IDM_STATUE | IDM_WALKER | IDM_EXPLORER => {
-            let behavior = match id {
-                IDM_STATUE => Behavior::Statue,
-                IDM_EXPLORER => Behavior::Explorer,
-                _ => Behavior::Walker,
-            };
-            let mut st = state_rc.borrow_mut();
-            if let Err(err) = st.config.commit(|c| c.behavior = behavior) {
-                drop(st);
-                win::warn_user(hwnd, &err);
-                return;
-            }
-            st.roam.interrupt();
-            st.duck.idle_act = None;
-            st.render_duck(hwnd, false);
-        }
-        IDM_QUIT => {
-            DestroyWindow(hwnd);
-        }
-        _ => {}
+        st.closing_since.is_some() && !pending
+    };
+    if let Some(error) = warning {
+        win::warn_user(hwnd, &error);
+    }
+    if close {
+        DestroyWindow(hwnd);
     }
 }
 
@@ -899,6 +783,12 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // The DPI payload belongs to Windows and expires on return. Re-query the
+    // live window later, including when SetWindowPos re-enters a borrowed state.
+    if msg == WM_DPICHANGED {
+        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd, WM_REFRESH_LAYOUT, 0, 0);
+        return 0;
+    }
     if let Some(state_rc) = win::window_state::<AppState>(hwnd) {
         // `SetWindowPos`/`ShowWindow` chamados com o estado em uso mandam mensagens
         // para cá na hora; pedir o estado de novo derrubaria o app.
@@ -906,11 +796,15 @@ unsafe extern "system" fn wnd_proc(
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         };
         if taskbar_msg != 0 && msg == taskbar_msg {
-            state_rc.borrow().tray.show("Jorge the Duck");
+            state_rc.borrow_mut().tray.restore(TRAY_TIP);
             return 0;
         }
 
         match msg {
+            WM_CLOSE => {
+                handle_command(hwnd, &state_rc, IDM_QUIT);
+                return 0;
+            }
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
             WM_LBUTTONDOWN => {
                 let cursor = system::cursor();
@@ -1127,12 +1021,23 @@ unsafe extern "system" fn wnd_proc(
                 return 0;
             }
             WM_TIMER => {
-                if wparam == TIMER_ROAM_ID {
+                crate::diagnostics::event("timer", wparam as i64, 0);
+                if wparam == TIMER_SAVE_ID {
+                    poll_save(hwnd, &state_rc);
+                } else if wparam == TIMER_ROAM_ID {
+                    if !state_rc.borrow().roam_timer_running {
+                        return 0;
+                    }
                     let next = state_rc.borrow_mut().roam_step(hwnd);
                     SetTimer(hwnd, TIMER_ROAM_ID, next, None);
                 } else if wparam == TIMER_FULLSCREEN_ID {
-                    state_rc.borrow_mut().follow_fullscreen(hwnd);
+                    let mut st = state_rc.borrow_mut();
+                    st.tray.ensure(TRAY_TIP);
+                    st.follow_fullscreen(hwnd);
                 } else if wparam == TIMER_ACTIVE_ID {
+                    if !state_rc.borrow().active_timer_running {
+                        return 0;
+                    }
                     let mut move_to: Option<(i32, i32)> = None;
                     let mut play_bounce_sound = false;
                     let mut persist_err: Option<String> = None;
@@ -1140,6 +1045,11 @@ unsafe extern "system" fn wnd_proc(
                     {
                         let mut st = state_rc.borrow_mut();
                         let now = Instant::now();
+                        crate::diagnostics::event(
+                            "active_dt_us",
+                            now.duration_since(st.last_active_tick).as_micros() as i64,
+                            0,
+                        );
                         let dt = now
                             .duration_since(st.last_active_tick)
                             .as_secs_f32()
@@ -1201,12 +1111,26 @@ unsafe extern "system" fn wnd_proc(
                             let fy = st.physics.y.round() as i32;
                             if std::mem::take(&mut st.save_on_settle) {
                                 st.roam.set_home(fx as f32);
-                                if let Err(err) = st.config.commit(|c| {
-                                    c.x = Some(fx);
-                                    c.y = Some(fy);
-                                }) {
-                                    // Arquivo travado já foi avisado ao abrir.
-                                    persist_err = (!st.config.locked).then_some(err);
+                                if st.closing_since.is_none() {
+                                    if let Err(err) = st.queue_save(
+                                        hwnd,
+                                        Request {
+                                            command: 0,
+                                            change: Change::Position(
+                                                fx,
+                                                fy,
+                                                system::device_at(POINT {
+                                                    x: fx + (rc.right - rc.left) / 2,
+                                                    y: fy
+                                                        + ((PAD_LOG_Y + SOLE_LOG_Y) * scale / 2)
+                                                            as i32,
+                                                }),
+                                            ),
+                                        },
+                                    ) {
+                                        // Arquivo travado já foi avisado ao abrir.
+                                        persist_err = (!st.config.locked).then_some(err);
+                                    }
                                 }
                             } else if std::mem::take(&mut st.return_after_fall) {
                                 st.roam.go_home();
@@ -1234,6 +1158,9 @@ unsafe extern "system" fn wnd_proc(
                         win::warn_user(hwnd, &err);
                     }
                 } else if wparam == TIMER_IDLE_ID {
+                    if !state_rc.borrow().idle_timer_running {
+                        return 0;
+                    }
                     let mut st = state_rc.borrow_mut();
                     let now = Instant::now();
                     let elapsed = now
@@ -1254,27 +1181,60 @@ unsafe extern "system" fn wnd_proc(
                 }
                 return 0;
             }
-            WM_DPICHANGED => {
-                let suggested = &*(lparam as *const RECT);
-                let new_dpi = (wparam & 0xFFFF) as u32;
-                let scale = pixel_scale_for_dpi(new_dpi, state_rc.borrow().config.size);
-                let (w, h) = window_size_for_scale(scale);
-                // Na mão do usuário só muda o tamanho: mover ou soltar aqui
-                // arrancaria o pato do cursor.
-                let held = state_rc.borrow().input.mode() != PointerMode::Idle;
-                let flags = if held {
-                    SWP_NOACTIVATE | SWP_NOMOVE
-                } else {
-                    SWP_NOACTIVATE
-                };
-                SetWindowPos(hwnd, null_mut(), suggested.left, suggested.top, w, h, flags);
+            WM_REFRESH_LAYOUT => {
                 let mut st = state_rc.borrow_mut();
-                st.render_duck(hwnd, true);
-                if !held {
-                    st.physics
-                        .set_position(suggested.left as f32, suggested.top as f32);
-                    st.drop_to_floor(hwnd);
+                let new_scale = pixel_scale_for_dpi(GetDpiForWindow(hwnd).max(96), st.config.size);
+                if new_scale != st.pixel_scale {
+                    let mut rect: RECT = std::mem::zeroed();
+                    GetWindowRect(hwnd, &mut rect);
+                    let (width, height) = window_size_for_scale(new_scale);
+                    // Keep the monitor-selection center stable when resizing
+                    // across a boundary. Keeping only the top-left can bounce
+                    // a window repeatedly between two different DPI values.
+                    let mut x = (rect.left + rect.right - width) / 2;
+                    let mut y = (rect.top + rect.bottom - height) / 2;
+                    if st.input.mode() == PointerMode::Idle {
+                        let area = system::bounds_at(POINT {
+                            x: (rect.left + rect.right) / 2,
+                            y: (rect.top + rect.bottom) / 2,
+                        });
+                        let side = (EDGE_LOG_X * new_scale) as i32;
+                        let top = (EDGE_LOG_Y * new_scale) as i32;
+                        let sole = ((PAD_LOG_Y + SOLE_LOG_Y) * new_scale) as i32;
+                        let (bx, by) = area.clamp_rect(
+                            x + side,
+                            y + top,
+                            (width - 2 * side).max(1),
+                            (sole - top).max(1),
+                        );
+                        x = bx - side;
+                        y = by - top;
+                    } else {
+                        st.input.translate_window(x - rect.left, y - rect.top);
+                    }
+                    st.physics.set_position(x as f32, y as f32);
+                    SetWindowPos(
+                        hwnd,
+                        null_mut(),
+                        x,
+                        y,
+                        width,
+                        height,
+                        SWP_NOACTIVATE | SWP_NOZORDER,
+                    );
                 }
+                st.render_duck(hwnd, true);
+                if st.input.mode() == PointerMode::Idle {
+                    st.clamp_into_work_area(hwnd, false);
+                    if st.config.visible && !st.hidden_for_fullscreen {
+                        st.drop_to_floor(hwnd);
+                    }
+                }
+                st.reposition_bubble(hwnd);
+                return 0;
+            }
+            WM_REFRESH_BUBBLE => {
+                state_rc.borrow_mut().reposition_bubble(hwnd);
                 return 0;
             }
             WM_DISPLAYCHANGE => {
@@ -1295,6 +1255,7 @@ unsafe extern "system" fn wnd_proc(
                 KillTimer(hwnd, TIMER_IDLE_ID);
                 KillTimer(hwnd, TIMER_ROAM_ID);
                 KillTimer(hwnd, TIMER_FULLSCREEN_ID);
+                KillTimer(hwnd, TIMER_SAVE_ID);
                 st.bubble.hide();
                 st.tray.remove();
                 PostQuitMessage(0);
@@ -1316,12 +1277,30 @@ mod command_tests {
     use super::*;
 
     #[test]
+    fn hidden_ducks_suspend_background_work_and_statue_only_keeps_idle_animation() {
+        for behavior in [Behavior::Statue, Behavior::Walker, Behavior::Explorer] {
+            let mut config = Config {
+                behavior,
+                ..Config::default()
+            };
+            assert_eq!(background_timers(&config, true), (false, false));
+            assert_eq!(
+                background_timers(&config, false),
+                (true, behavior != Behavior::Statue)
+            );
+            config.visible = false;
+            assert_eq!(background_timers(&config, false), (false, false));
+        }
+    }
+
+    #[test]
     fn only_the_menu_ids_sent_plainly_are_commands() {
         assert_eq!(command_id(IDM_TALK, 0), Some(IDM_TALK));
         assert_eq!(command_id(IDM_SWEAR, 0), Some(IDM_SWEAR));
         assert_eq!(command_id(0, 0), None);
         assert_eq!(command_id(IDM_TALK - 1, 0), None);
-        assert_eq!(command_id(IDM_SWEAR + 1, 0), None);
+        assert_eq!(command_id(IDM_MONITOR, 0), Some(IDM_MONITOR));
+        assert_eq!(command_id(IDM_MONITOR + 1, 0), None);
         // Bits extras não podem ser descartados e virar "Sair".
         assert_eq!(command_id(0x1_0000 | IDM_QUIT, 0), None);
         assert_eq!(command_id(IDM_QUIT, 0x1234), None);

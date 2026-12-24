@@ -48,13 +48,13 @@ const TRASH_MEDIUM: &[&str] = &[
     "Você não lê o erro, mas lê minha paciência acabando.",
     "Commit com nome 'agora vai' não conta.",
     "Copiou do chat sem ler, foi?",
-    "CARALHO, EU TÔ AQUI.",
+    "CALMA, EU TÔ AQUI.",
     "Isso aí não é bug, é escolha sua.",
     "Já tentou programar direito?",
 ];
 
 const TRASH_HIGH: &[&str] = &[
-    "VAI DEBUGAR ESSA MERDA!",
+    "VAI DEBUGAR ESSA TRALHA!",
     "EU SOU UM PATO, NÃO UM SÊNIOR!",
     "O ERRO TÁ NA LINHA QUE VOCÊ JURA QUE TÁ CERTA!",
     "PARA DE DAR PUSH NA SEXTA!",
@@ -276,6 +276,26 @@ mod tests {
         assert!(TRASH_HIGH.contains(&high));
         let max = d.next_talk(true, IrritationTier::Max);
         assert!(TRASH_MAX.contains(&max));
+    }
+
+    #[test]
+    fn without_the_swearing_option_no_line_swears() {
+        let words = [
+            "caralho", "merda", "porra", "bosta", "foder", "foda", "puta", "cacete", "cagada",
+        ];
+        for pool in [
+            NORMAL_TALK,
+            NORMAL_SQUEEZE,
+            TRASH_LOW,
+            TRASH_MEDIUM,
+            TRASH_HIGH,
+            TRASH_MAX,
+        ] {
+            for line in pool {
+                let lower = line.to_lowercase();
+                assert!(!words.iter().any(|w| lower.contains(w)), "{line}");
+            }
+        }
     }
 
     #[test]

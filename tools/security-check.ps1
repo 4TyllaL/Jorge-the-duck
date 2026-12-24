@@ -38,7 +38,7 @@ function Alive { Start-Sleep -Milliseconds 200; Assert (-not $script:proc.HasExi
 
 . "$PSScriptRoot\test-registry.ps1"
 function Start-Jorge {
-    $script:proc = Start-Process $Exe -PassThru
+    $script:proc = Start-Process $Exe -PassThru -WindowStyle Hidden
     $script:proc.Handle | Out-Null
     for ($i = 0; $i -lt 100; $i++) {
         $script:duck = [S]::Find('JorgeTheDuckWindow', [IntPtr]::Zero)
@@ -80,7 +80,7 @@ try {
     }
 
     Check "mutex: a segunda instância sai sozinha" {
-        $second = Start-Process $Exe -PassThru
+        $second = Start-Process $Exe -PassThru -WindowStyle Hidden
         Assert ($second.WaitForExit(4000)) "a segunda instância ficou aberta"
         Alive
     }
@@ -116,7 +116,10 @@ catch { $script:failed++; Write-Output "FAIL preparo -- $($_.Exception.Message)"
 finally {
     $env:APPDATA = $oldAppData
     if ($script:proc -and -not $script:proc.HasExited) { Stop-Process -Id $script:proc.Id -Force }
-    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    $cleanupTarget = [IO.Path]::GetFullPath($tmp)
+    $cleanupParent = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\')
+    if ((Split-Path $cleanupTarget -Parent) -ne $cleanupParent -or (Split-Path $cleanupTarget -Leaf) -notmatch '^jorge-sec-[0-9a-f]{32}$') { throw 'diretório de limpeza inválido' }
+    Remove-Item -LiteralPath $cleanupTarget -Recurse -Force -ErrorAction SilentlyContinue
     if (Exit-TestRegistry) { Write-Output "PASS a sua entrada de inicialização não mudou" }
     else { $script:failed++; Write-Output "FAIL a sua entrada de inicialização mudou durante o teste" }
 }

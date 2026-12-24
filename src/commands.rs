@@ -1,0 +1,390 @@
+//! Menu model, command intentions and effects after persistence succeeds.
+use super::*;
+
+pub(super) const IDM_TALK: usize = 1001;
+pub(super) const IDM_TRASH: usize = 1002;
+pub(super) const IDM_TOPMOST: usize = 1003;
+pub(super) const IDM_SOUND: usize = 1004;
+pub(super) const IDM_VISIBLE: usize = 1005;
+pub(super) const IDM_STARTUP: usize = 1006;
+pub(super) const IDM_RESET_POS: usize = 1007;
+pub(super) const IDM_QUIT: usize = 1008;
+pub(super) const IDM_SIZE_SMALL: usize = 1009;
+pub(super) const IDM_SIZE_MEDIUM: usize = 1010;
+pub(super) const IDM_SIZE_LARGE: usize = 1011;
+pub(super) const IDM_STATUE: usize = 1012;
+pub(super) const IDM_WALKER: usize = 1013;
+pub(super) const IDM_EXPLORER: usize = 1014;
+pub(super) const IDM_DEBUG_START: usize = 1015;
+pub(super) const IDM_DEBUG_NEXT: usize = 1016;
+pub(super) const IDM_DEBUG_BACK: usize = 1017;
+pub(super) const IDM_DEBUG_CANCEL: usize = 1018;
+pub(super) const IDM_SWEAR: usize = 1019;
+pub(super) const IDM_MONITOR: usize = 1020;
+
+pub(super) fn panel_model(config: &Config, debug_active: bool, saving: bool) -> flyout::Model {
+    let size = |id, size: Size, label| (id, label, config.size == size);
+    let debug = if debug_active {
+        (IDM_DEBUG_CANCEL, "Cancelar Debug")
+    } else {
+        (IDM_DEBUG_START, "Modo Debug")
+    };
+    flyout::Model {
+        talk: IDM_TALK,
+        debug,
+        monitor: IDM_MONITOR,
+        sizes: [
+            size(IDM_SIZE_SMALL, Size::Small, "Pequeno"),
+            size(IDM_SIZE_MEDIUM, Size::Medium, "Médio"),
+            size(IDM_SIZE_LARGE, Size::Large, "Grande"),
+        ],
+        modes: [
+            (IDM_STATUE, "Estátua", config.behavior == Behavior::Statue),
+            (IDM_WALKER, "Passeador", config.behavior == Behavior::Walker),
+            (
+                IDM_EXPLORER,
+                "Explorador",
+                config.behavior == Behavior::Explorer,
+            ),
+        ],
+        switches: vec![
+            (IDM_TRASH, "Modo Trash", config.trash_mode),
+            (IDM_SWEAR, "Palavrões", config.swearing),
+            (IDM_TOPMOST, "Sempre no topo", config.always_on_top),
+            (IDM_SOUND, "Som", config.sound_enabled),
+            (IDM_VISIBLE, "Mostrar Jorge", config.visible),
+            (
+                IDM_STARTUP,
+                "Iniciar com o Windows",
+                config::is_startup_enabled(),
+            ),
+        ],
+        reset: IDM_RESET_POS,
+        quit: IDM_QUIT,
+        trash: config.trash_mode,
+        saving,
+    }
+}
+
+/// Abre os controles: o painel desenhado, ou o menu nativo quando pedido pelo
+/// teclado ou quando há leitor de tela.
+pub(super) unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>, keyboard: bool) {
+    let (model, debug) = {
+        let Ok(st) = state_rc.try_borrow() else {
+            return;
+        };
+        let session = &st.debug_session;
+        let debug = session
+            .accessible_text(st.config.trash_mode)
+            .map(|question| menu::Debug {
+                question,
+                next: IDM_DEBUG_NEXT,
+                back: session.can_go_back().then_some(IDM_DEBUG_BACK),
+            });
+        (
+            panel_model(&st.config, session.is_active(), st.persistence.pending()),
+            debug,
+        )
+    };
+    let at = system::cursor();
+    if keyboard || menu::screen_reader_running() {
+        if let Some(id) = menu::show(hwnd, &model, debug.as_ref(), at) {
+            handle_command(hwnd, state_rc, id);
+        }
+    } else {
+        flyout::open(hwnd, model, at, system::bounds_at(at));
+    }
+}
+
+/// O comando de um `WM_COMMAND` recebido pela janela. Qualquer programa do
+/// usuário pode mandar mensagens: só passa exatamente o que o painel envia.
+pub(super) fn command_id(wparam: usize, lparam: isize) -> Option<usize> {
+    (lparam == 0 && (IDM_TALK..=IDM_MONITOR).contains(&wparam)).then_some(wparam)
+}
+
+pub(super) unsafe fn handle_command(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>, id: usize) {
+    crate::diagnostics::event("command", id as i64, 0);
+    if id == IDM_MONITOR {
+        if state_rc.borrow().closing_since.is_some() {
+            return;
+        }
+        let monitors = system::monitors();
+        let selected = state_rc.borrow().config.monitor.clone();
+        if let Some(index) =
+            menu::choose_monitor(hwnd, &monitors, selected.as_deref(), system::cursor())
+        {
+            let monitor = &monitors[index];
+            let mut rect: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut rect);
+            let (x, y) =
+                monitor
+                    .work
+                    .default_duck_pos(rect.right - rect.left, rect.bottom - rect.top, 12);
+            let result = state_rc.borrow_mut().queue_save(
+                hwnd,
+                Request {
+                    command: id,
+                    change: Change::Monitor(monitor.device.clone(), x, y),
+                },
+            );
+            if let Err(error) = result {
+                win::warn_user(hwnd, &error);
+            }
+        }
+        return;
+    }
+    if id == IDM_QUIT {
+        let pending = {
+            let mut st = state_rc.borrow_mut();
+            let pending = st.persistence.pending();
+            if pending {
+                st.closing_since.get_or_insert_with(Instant::now);
+            }
+            pending
+        };
+        if !pending {
+            DestroyWindow(hwnd);
+        }
+        return;
+    }
+    let request = {
+        let st = state_rc.borrow();
+        if st.closing_since.is_some() {
+            return;
+        }
+        let change = match id {
+            IDM_TALK | IDM_DEBUG_START => Some(Change::Show),
+            IDM_TRASH => Some(Change::Trash),
+            IDM_SWEAR => Some(Change::Swearing),
+            IDM_TOPMOST => Some(Change::Topmost),
+            IDM_SOUND => Some(Change::Sound),
+            IDM_VISIBLE => Some(Change::Visible),
+            IDM_SIZE_SMALL => Some(Change::Size(Size::Small)),
+            IDM_SIZE_MEDIUM => Some(Change::Size(Size::Medium)),
+            IDM_SIZE_LARGE => Some(Change::Size(Size::Large)),
+            IDM_STATUE => Some(Change::Behavior(Behavior::Statue)),
+            IDM_WALKER => Some(Change::Behavior(Behavior::Walker)),
+            IDM_EXPLORER => Some(Change::Behavior(Behavior::Explorer)),
+            IDM_RESET_POS => {
+                let scale = pixel_scale_for_dpi(GetDpiForWindow(hwnd).max(96), st.config.size);
+                let (width, height) = window_size_for_scale(scale);
+                let monitors = system::monitors();
+                let work = st
+                    .config
+                    .monitor
+                    .as_deref()
+                    .and_then(|device| monitors.iter().find(|m| m.device == device))
+                    .or_else(|| monitors.first())
+                    .map(|m| m.work)
+                    .unwrap_or_else(|| system::bounds_at(POINT { x: 0, y: 0 }));
+                let (x, y) = work.default_duck_pos(width, height, 12);
+                Some(Change::Reset(x, y))
+            }
+            _ => None,
+        };
+        change.map(|change| Request {
+            command: id,
+            change,
+        })
+    };
+    if let Some(request) = request {
+        let result = state_rc.borrow_mut().queue_save(hwnd, request);
+        if let Err(error) = result {
+            win::warn_user(hwnd, &error);
+        }
+    } else {
+        let previous = state_rc.borrow().config.clone();
+        apply_command(hwnd, state_rc, id, &previous);
+        state_rc.borrow_mut().sync_background_timers(hwnd);
+    }
+}
+
+pub(super) unsafe fn apply_command(
+    hwnd: HWND,
+    state_rc: &Rc<RefCell<AppState>>,
+    id: usize,
+    previous: &Config,
+) {
+    match id {
+        IDM_TALK => {
+            let mut st = state_rc.borrow_mut();
+            if !previous.visible && !st.hidden_for_fullscreen {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            if st.debug_session.is_active() {
+                st.roam.interrupt();
+                st.render_duck(hwnd, false);
+                st.show_debug_bubble(hwnd);
+                return;
+            }
+            let trash = st.config.trash_mode;
+            st.duck.note_talk(trash);
+            st.roam.interrupt();
+            let tier = st.duck.irritation_tier();
+            let line = st.dialogue.next_talk(trash, tier);
+            // Pulinho ao falar.
+            let k = st.pixel_scale as f32;
+            st.physics.hop(k);
+            st.duck.start_fall();
+            st.render_duck(hwnd, false);
+            st.show_bubble(hwnd, line);
+            st.set_active_timer(hwnd, true);
+        }
+        IDM_DEBUG_START => {
+            let mut st = state_rc.borrow_mut();
+            if !previous.visible && !st.hidden_for_fullscreen {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            st.dialogue.clear();
+            st.roam.interrupt();
+            st.debug_session.start();
+            st.duck.mood = DuckMood::Listening;
+            st.render_duck(hwnd, false);
+            st.show_debug_bubble(hwnd);
+        }
+        IDM_DEBUG_NEXT => {
+            let mut st = state_rc.borrow_mut();
+            st.debug_session.next();
+            if st.debug_session.is_active() {
+                st.render_duck(hwnd, false);
+                st.show_debug_bubble(hwnd);
+            } else {
+                st.bubble.hide();
+                st.duck.mood = DuckMood::Idle;
+                st.render_duck(hwnd, false);
+            }
+        }
+        IDM_DEBUG_BACK => {
+            let mut st = state_rc.borrow_mut();
+            if st.debug_session.back() {
+                st.render_duck(hwnd, false);
+                st.show_debug_bubble(hwnd);
+            }
+        }
+        IDM_DEBUG_CANCEL => {
+            let mut st = state_rc.borrow_mut();
+            st.debug_session.cancel();
+            st.bubble.hide();
+            st.duck.mood = DuckMood::Idle;
+            st.render_duck(hwnd, false);
+        }
+        IDM_TRASH => {
+            let mut st = state_rc.borrow_mut();
+            let next = st.config.trash_mode;
+            if !next {
+                st.duck.irritation = 0.0;
+            }
+            let swearing = st.config.swearing;
+            st.dialogue.swearing = swearing;
+            st.debug_session.swearing = swearing;
+            st.render_duck(hwnd, false);
+            if st.debug_session.is_active() {
+                st.show_debug_bubble(hwnd);
+            }
+        }
+        IDM_SWEAR => {
+            let mut st = state_rc.borrow_mut();
+            let next = st.config.swearing;
+            st.dialogue.swearing = next;
+            st.debug_session.swearing = next;
+            st.render_duck(hwnd, false);
+            if st.debug_session.is_active() {
+                st.show_debug_bubble(hwnd);
+            }
+        }
+        IDM_TOPMOST => {
+            let st = state_rc.borrow_mut();
+            let next = st.config.always_on_top;
+            let after = if next { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            SetWindowPos(
+                hwnd,
+                after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            st.bubble.set_topmost(next);
+        }
+        IDM_SOUND => {}
+        IDM_VISIBLE => {
+            let mut st = state_rc.borrow_mut();
+            let next = st.config.visible;
+            if next && !st.hidden_for_fullscreen {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                st.render_duck(hwnd, true);
+                st.drop_to_floor(hwnd);
+            } else {
+                st.cancel_interaction();
+                st.debug_session.cancel();
+                st.bubble.hide();
+                st.dialogue.clear();
+                st.set_active_timer(hwnd, false);
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+        IDM_STARTUP => {
+            let next = !config::is_startup_enabled();
+            if let Err(err) = config::set_startup_enabled(next) {
+                win::warn_user(hwnd, &err);
+            }
+        }
+        IDM_RESET_POS | IDM_MONITOR => {
+            let mut st = state_rc.borrow_mut();
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let scale = pixel_scale_for_dpi(dpi, st.config.size);
+            let (win_w, win_h) = window_size_for_scale(scale);
+            let (x, y) = (st.config.x.unwrap_or(0), st.config.y.unwrap_or(0));
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                x,
+                y,
+                win_w,
+                win_h,
+                SWP_NOACTIVATE
+                    | if st.hidden_for_fullscreen || !st.config.visible {
+                        0
+                    } else {
+                        SWP_SHOWWINDOW
+                    },
+            );
+            st.render_duck(hwnd, true);
+            st.roam.set_home(x as f32);
+            if st.config.visible && !st.hidden_for_fullscreen {
+                st.save_on_settle = system::monitors()
+                    .iter()
+                    .any(|m| Some(m.device.as_str()) == st.config.monitor.as_deref());
+                st.drop_to_floor(hwnd);
+            }
+        }
+        IDM_SIZE_SMALL | IDM_SIZE_MEDIUM | IDM_SIZE_LARGE => {
+            let mut st = state_rc.borrow_mut();
+            let size = st.config.size;
+            // Troca de tamanho mantendo o centro; depois ele assenta no chão.
+            let mut rc: RECT = std::mem::zeroed();
+            GetWindowRect(hwnd, &mut rc);
+            let scale = pixel_scale_for_dpi(GetDpiForWindow(hwnd).max(96), size);
+            let (win_w, win_h) = window_size_for_scale(scale);
+            let x = (rc.left + rc.right - win_w) / 2;
+            SetWindowPos(hwnd, null_mut(), x, rc.top, win_w, win_h, SWP_NOACTIVATE);
+            st.bubble.hide();
+            st.dialogue.clear();
+            st.render_duck(hwnd, true);
+            if st.config.visible && !st.hidden_for_fullscreen {
+                st.drop_to_floor(hwnd);
+                if st.debug_session.is_active() {
+                    st.show_debug_bubble(hwnd);
+                }
+            }
+        }
+        IDM_STATUE | IDM_WALKER | IDM_EXPLORER => {
+            let mut st = state_rc.borrow_mut();
+            st.roam.interrupt();
+            st.duck.idle_act = None;
+            st.render_duck(hwnd, false);
+        }
+        _ => {}
+    }
+}

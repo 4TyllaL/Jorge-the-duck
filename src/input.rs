@@ -74,6 +74,15 @@ impl InputState {
         self.mode
     }
 
+    /// DPI reflow moves the window without moving the pointer. Keep the next
+    /// drag sample continuous without inventing cursor motion or throw speed.
+    pub fn translate_window(&mut self, dx: i32, dy: i32) {
+        if self.mode != PointerMode::Idle {
+            self.start_win_x += dx;
+            self.start_win_y += dy;
+        }
+    }
+
     #[cfg(test)]
     pub fn pointer_down(&mut self, cursor_x: i32, cursor_y: i32, win_x: i32, win_y: i32) {
         self.pointer_down_at(cursor_x, cursor_y, win_x, win_y, Instant::now());
@@ -219,6 +228,26 @@ impl InputState {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn dpi_reflow_keeps_drag_continuous_without_changing_throw_velocity() {
+        let mut input = InputState::default();
+        let start = Instant::now();
+        input.pointer_down_at(100, 100, 0, 0, start);
+        input.pointer_move_at(120, 100, 6.0, start + Duration::from_millis(20));
+        input.pointer_move_at(140, 100, 6.0, start + Duration::from_millis(40));
+        let velocity = input.release_velocity_at(start + Duration::from_millis(40));
+        input.translate_window(-120, -104);
+        assert_eq!(
+            input.pointer_move_at(140, 100, 6.0, start + Duration::from_millis(40)),
+            MoveAction::MoveWindow { x: -80, y: -104 }
+        );
+        assert_eq!(
+            input.release_velocity_at(start + Duration::from_millis(40)),
+            velocity
+        );
+        assert_eq!(input.mode(), PointerMode::Dragging);
+    }
 
     #[test]
     fn quick_click_triggers_tap() {

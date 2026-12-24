@@ -75,7 +75,6 @@ impl Default for DebugSession {
 }
 
 impl DebugSession {
-    #[cfg(test)]
     pub fn step(&self) -> DebugStep {
         self.step
     }

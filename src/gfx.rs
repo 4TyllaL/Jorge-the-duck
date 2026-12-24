@@ -43,6 +43,7 @@ impl Canvas {
     pub unsafe fn new(width: i32, height: i32) -> Option<Canvas> {
         let w = width.max(1);
         let h = height.max(1);
+        w.checked_mul(h)?;
         let dc = CreateCompatibleDC(null_mut());
         if dc.is_null() {
             return None;
@@ -56,6 +57,11 @@ impl Canvas {
             return None;
         }
         let old = SelectObject(dc, bmp);
+        if old.is_null() || old as isize == -1 {
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            return None;
+        }
         Some(Canvas {
             dc,
             bmp,
@@ -92,7 +98,7 @@ impl Canvas {
 
     /// Send the canvas contents to a layered window (`WS_EX_LAYERED`).
     /// Pass `pos = None` when only swapping frames to avoid moving the window.
-    pub unsafe fn present(&self, hwnd: HWND, pos: Option<(i32, i32)>) {
+    pub unsafe fn present(&self, hwnd: HWND, pos: Option<(i32, i32)>) -> bool {
         let size = SIZE {
             cx: self.width,
             cy: self.height,
@@ -116,7 +122,7 @@ impl Canvas {
             0,
             &blend,
             ULW_ALPHA,
-        );
+        ) != 0
     }
 }
 
