@@ -1,0 +1,43 @@
+name: Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-pc-windows-msvc, x86_64-pc-windows-gnu]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --component rustfmt
+          rustup target add ${{ matrix.target }} --toolchain stable
+      - name: Format
+        run: cargo +stable fmt -- --check
+      - name: Locate GNU linker
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            $mingw = @('C:\mingw64\bin', 'C:\msys64\mingw64\bin') | Where-Object { Test-Path (Join-Path $_ 'gcc.exe') } | Select-Object -First 1
+            if (-not $mingw) { throw 'MinGW gcc is required for the GNU target.' }
+            $mingw | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+      - name: Clippy
+        run: cargo +stable clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
+      - name: Unit and filesystem tests
+        run: cargo +stable test --locked --target ${{ matrix.target }} -- --skip config::registry_tests
+      - name: Isolated registry integration tests
+        run: cargo +stable test --locked --target ${{ matrix.target }} config::registry_tests -- --test-threads=1
+      - name: Release build
+        run: cargo +stable build --locked --release --target ${{ matrix.target }}
