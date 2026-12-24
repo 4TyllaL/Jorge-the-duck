@@ -14,6 +14,7 @@ param(
     [switch]$CheckMonitors,
     [switch]$GeometryOnly,
     [switch]$CheckMonitorPicker,
+    [switch]$CheckNotes,
     [string]$OutputPath = "$PSScriptRoot\..\target\runtime-check.json"
 )
 $ErrorActionPreference = 'Stop'
@@ -77,6 +78,13 @@ public static class RuntimeNative {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, UIntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SendText(IntPtr h, uint m, IntPtr w, string l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr ReadText(IntPtr h, uint m, IntPtr w, System.Text.StringBuilder l);
+  static IntPtr NoteEdit() { return FindWindowExW(Find("JorgeTheDuckNote", IntPtr.Zero), IntPtr.Zero, "EDIT", null); }
+  public static void SetNote(string text) { SendText(NoteEdit(), 0x0C, IntPtr.Zero, text); }
+  public static string GetNote() { var text = new System.Text.StringBuilder(2100); ReadText(NoteEdit(), 0x0D, new IntPtr(2100), text); return text.ToString(); }
   [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process, uint flags);
   [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
@@ -248,6 +256,74 @@ try {
         }
         Wait-For { -not (Bubble-Text) } "ciclo ${cycle}: encerramento"
         if ($cycle % 10 -eq 0) { Write-Output "PASS debug: $cycle/$Cycles ciclos" }
+    }
+    if ($CheckNotes -and -not $GeometryOnly) {
+        # Não aciona "Copiar": isso trocaria a área de transferência de quem testa.
+        function Note-Visible { [RuntimeNative]::IsWindowVisible([RuntimeNative]::Find('JorgeTheDuckNote', [IntPtr]::Zero)) }
+        function Dialog { [RuntimeNative]::FindTitled('#32770', 'Jorge the Duck') }
+        function Answer-Dialog([int]$Id) {
+            Wait-For { (Dialog) -ne [IntPtr]::Zero } 'não perguntou antes de descartar as anotações'
+            [RuntimeNative]::PostMessageW((Dialog), 0x111, ([UIntPtr]::new([uint64]$Id)), [IntPtr]::Zero) | Out-Null
+            Wait-For { (Dialog) -eq [IntPtr]::Zero } 'a pergunta não fechou'
+        }
+        $foreground = [RuntimeNative]::GetForegroundWindow()
+        Send-Command 1015
+        Wait-For { (Bubble-Text) -match 'explica esse problema' } 'anotações: introdução'
+        if (Note-Visible) { throw 'campo visível fora de uma pergunta' }
+        Invoke-Button 'Começar'
+        Wait-For { (Bubble-Text) -match '^1/5:' -and (Note-Visible) } 'campo não apareceu na pergunta 1'
+        [RuntimeNative]::SetNote("Salvar a ação")
+        Invoke-Button 'Próxima'
+        Wait-For { (Bubble-Text) -match '^2/5:' -and [RuntimeNative]::GetNote() -eq '' } 'pergunta 2 deveria começar vazia'
+        [RuntimeNative]::SetNote("Erro 500")
+        Invoke-Button 'Pergunta anterior'
+        Wait-For { [RuntimeNative]::GetNote() -eq 'Salvar a ação' } 'a resposta 1 se perdeu ao voltar'
+        Send-Command 1005
+        Wait-For { -not (Note-Visible) -and -not (Bubble-Text) } 'esconder não tirou o campo'
+        Send-Command 1005
+        Wait-For { (Bubble-Text) -match '^1/5:' -and (Note-Visible) } 'mostrar não retomou a pergunta'
+        if ([RuntimeNative]::GetNote() -ne 'Salvar a ação') { throw 'esconder e mostrar perdeu a resposta' }
+        if ([RuntimeNative]::GetForegroundWindow() -ne $foreground) { throw 'o campo tirou o foco sem ser clicado (ou o foco mudou durante o teste)' }
+        for ($question = 2; $question -le 5; $question++) { Invoke-Button 'Próxima'; Wait-For { (Bubble-Text) -match "^$question/5`:" } "anotações: pergunta $question" }
+        Invoke-Button 'Concluir'
+        Wait-For { (Bubble-Text) -match 'precisava conversar' } 'anotações: conclusão'
+        if (Note-Visible) { throw 'campo visível na conclusão' }
+        if (-not (@([Uia]::Find([RuntimeNative]::Find('JorgeTheDuckBubble', [IntPtr]::Zero), 2)) | Where-Object { $_.Name -eq 'Copiar anotações como Markdown' })) { throw 'botão de copiar ausente' }
+        Invoke-Button 'Fechar'
+        Answer-Dialog 7
+        if (-not ((Bubble-Text) -match 'precisava conversar')) { throw 'responder Não encerrou a sessão' }
+        Invoke-Button 'Fechar'
+        Answer-Dialog 6
+        Wait-For { -not (Bubble-Text) } 'responder Sim não encerrou a sessão'
+        if ([RuntimeNative]::GetNote() -ne '') { throw 'a anotação ficou no campo depois de encerrar' }
+        if ((Get-ChildItem -LiteralPath $temporary -Recurse -File | Select-String -SimpleMatch 'Erro 500')) { throw 'uma anotação foi parar no disco' }
+        Write-Output 'PASS anotações: navegação, esconder, confirmação, foco e nada em disco'
+
+        [RuntimeNative]::PostMessageW($script:duck, 0x205, [UIntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+        Wait-For { [RuntimeNative]::IsWindowVisible([RuntimeNative]::Find('JorgeTheDuckPanel', [IntPtr]::Zero)) } 'painel não abriu'
+        $panel = [RuntimeNative]::Find('JorgeTheDuckPanel', [IntPtr]::Zero)
+        function Panel-Item([string]$Name) { @([Uia]::Find($panel, 2)) | Where-Object { $_.Name -eq $Name } | Select-Object -First 1 }
+        Wait-For { Panel-Item 'Sair' } 'painel sem controles'
+        # WM_PICK: o mesmo caminho do clique, pelo índice do item.
+        $names = @([Uia]::Find($panel, 2) | ForEach-Object { $_.Name })
+        foreach ($expected in $true, $false) {
+            [RuntimeNative]::PostMessageW($panel, 0x8006, ([UIntPtr]::new([uint64][array]::IndexOf($names, 'Som'))), [IntPtr]::Zero) | Out-Null
+            Wait-For { (Panel-Item 'Som').Checked -eq $expected } "o painel não mostrou Som=$expected"
+        }
+        if (-not [RuntimeNative]::IsWindowVisible($panel)) { throw 'o painel fechou ao mudar um ajuste' }
+        [RuntimeNative]::PostMessageW($panel, 0x100, [UIntPtr]::new([uint64]0x1B), [IntPtr]::Zero) | Out-Null
+        Wait-For { -not [RuntimeNative]::IsWindowVisible($panel) } 'Esc não fechou o painel'
+        Write-Output 'PASS painel: continua aberto e atualizado entre ajustes'
+
+        Send-Command 1023
+        Wait-For { [IO.File]::ReadAllText($cfg) -match 'godfather=true' } 'Modo Padrinho não foi gravado'
+        Send-Command 1001
+        Wait-For { Bubble-Text } 'o Padrinho não falou'
+        Send-Command 1002
+        Wait-For { $text = [IO.File]::ReadAllText($cfg); $text -match 'trash_mode=true' -and $text -match 'godfather=false' } 'o Modo Trash não substituiu o Padrinho'
+        Send-Command 1002
+        Wait-For { [IO.File]::ReadAllText($cfg) -match 'trash_mode=false' } 'o Modo Trash não desligou'
+        Write-Output 'PASS padrinho: gravado, fala e dá lugar ao Modo Trash'
     }
     if (-not $GeometryOnly) {
     Start-Sleep -Milliseconds 2500

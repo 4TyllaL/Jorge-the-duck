@@ -1,7 +1,8 @@
 //! Native Rubber Duck Debugging Mode state machine (zero Win32 dependencies).
 //!
 //! Guides the developer through 5 short, predefined questions in Brazilian
-//! Portuguese without recording answers, accessing code, or persisting sessions.
+//! Portuguese. Optional notes live only in memory: they are never written to
+//! disk and are dropped when the session ends.
 
 pub const TOTAL_QUESTIONS: usize = 5;
 
@@ -62,6 +63,9 @@ pub struct DebugSession {
     pub swearing: bool,
     step: DebugStep,
     just_went_back: bool,
+    notes: [String; TOTAL_QUESTIONS],
+    /// As anotações como estão agora já foram copiadas.
+    copied: bool,
 }
 
 impl Default for DebugSession {
@@ -70,6 +74,8 @@ impl Default for DebugSession {
             swearing: false,
             step: DebugStep::Inactive,
             just_went_back: false,
+            notes: Default::default(),
+            copied: false,
         }
     }
 }
@@ -85,6 +91,7 @@ impl DebugSession {
 
     /// Start a new debugging session from the introduction.
     pub fn start(&mut self) {
+        self.cancel();
         self.step = DebugStep::Intro;
         self.just_went_back = false;
     }
@@ -99,6 +106,9 @@ impl DebugSession {
             DebugStep::Question(_) => DebugStep::Conclusion,
             DebugStep::Conclusion => DebugStep::Inactive,
         };
+        if self.step == DebugStep::Inactive {
+            self.cancel();
+        }
     }
 
     /// Go back one step when possible.
@@ -118,6 +128,49 @@ impl DebugSession {
     pub fn cancel(&mut self) {
         self.step = DebugStep::Inactive;
         self.just_went_back = false;
+        self.notes = Default::default();
+        self.copied = false;
+    }
+
+    pub fn note(&self, question: usize) -> &str {
+        self.notes.get(question).map_or("", String::as_str)
+    }
+
+    pub fn set_note(&mut self, question: usize, text: &str) {
+        if let Some(note) = self.notes.get_mut(question) {
+            if note != text {
+                *note = text.to_string();
+                self.copied = false;
+            }
+        }
+    }
+
+    /// As respostas prontas para uma issue; `None` se nada foi anotado.
+    pub fn markdown(&self) -> Option<String> {
+        let mut out = String::from("## Debug com o Jorge\n");
+        let mut any = false;
+        for (question, note) in QUESTIONS_NORMAL.iter().zip(&self.notes) {
+            let note = note.trim();
+            if !note.is_empty() {
+                any = true;
+                let note = note.replace("\r\n", "\n");
+                out.push_str(&format!("\n**{question}**\n\n{note}\n"));
+            }
+        }
+        any.then_some(out)
+    }
+
+    pub fn mark_copied(&mut self) {
+        self.copied = true;
+    }
+
+    pub fn copied(&self) -> bool {
+        self.copied
+    }
+
+    /// Encerrar agora perderia anotações que não foram copiadas?
+    pub fn has_unsaved_notes(&self) -> bool {
+        !self.copied && self.markdown().is_some()
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -239,6 +292,66 @@ mod tests {
         s.next();
         assert!(!s.is_active());
         assert_eq!(s.text(false), None);
+    }
+
+    #[test]
+    fn notes_become_markdown_with_only_the_answered_questions() {
+        let mut s = DebugSession {
+            swearing: true,
+            ..DebugSession::default()
+        };
+        s.start();
+        assert_eq!(s.markdown(), None);
+        s.set_note(2, "   \r\n ");
+        assert_eq!(s.markdown(), None, "só espaços não é resposta");
+        s.set_note(1, "  Erro 500\r\nsó na segunda vez\r\n");
+        s.set_note(0, "Salvar o pedido");
+        // As perguntas saem no texto neutro, para poder colar numa issue.
+        assert_eq!(
+            s.markdown().as_deref(),
+            Some(
+                "## Debug com o Jorge\n\n\
+                 **O que você esperava que acontecesse?**\n\nSalvar o pedido\n\n\
+                 **E o que aconteceu de verdade?**\n\nErro 500\nsó na segunda vez\n"
+            )
+        );
+        s.set_note(99, "não existe");
+    }
+
+    #[test]
+    fn notes_survive_navigation_and_end_with_the_session() {
+        let mut s = DebugSession::default();
+        s.start();
+        s.next();
+        s.set_note(0, "resposta");
+        s.next();
+        s.back();
+        assert_eq!(s.note(0), "resposta");
+        s.cancel();
+        assert_eq!(s.note(0), "", "cancelar apaga");
+        s.start();
+        s.set_note(0, "outra");
+        while s.is_active() {
+            s.next();
+        }
+        assert_eq!(s.note(0), "", "concluir apaga");
+    }
+
+    #[test]
+    fn only_notes_changed_since_the_copy_are_at_risk() {
+        let mut s = DebugSession::default();
+        s.start();
+        assert!(!s.has_unsaved_notes());
+        s.set_note(0, "a");
+        assert!(s.has_unsaved_notes());
+        s.mark_copied();
+        assert!(s.copied() && !s.has_unsaved_notes());
+        s.set_note(0, "a");
+        assert!(!s.has_unsaved_notes(), "o mesmo texto não é mudança");
+        s.set_note(0, "ab");
+        assert!(!s.copied() && s.has_unsaved_notes());
+        s.set_note(0, "");
+        assert!(!s.has_unsaved_notes());
     }
 
     #[test]

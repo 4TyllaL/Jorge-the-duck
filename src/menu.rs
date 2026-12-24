@@ -20,6 +20,8 @@ pub struct Debug {
     pub question: String,
     pub next: usize,
     pub back: Option<usize>,
+    pub note: Option<usize>,
+    pub copy: Option<usize>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -43,10 +45,11 @@ fn mnemonic(label: &str) -> String {
         "Cancelar Debug" => "Cancelar &Debug",
         "Modo Trash" => "Modo Tras&h",
         "Palavrões" => "Pala&vrões",
+        "Modo Padrinho" => "Modo Padr&inho",
         "Sempre no topo" => "Sempre &no topo",
         "Som" => "&Som",
         "Mostrar Jorge" => "&Mostrar Jorge",
-        "Iniciar com o Windows" => "&Iniciar com o Windows",
+        "Iniciar com o Windows" => "Iniciar com o &Windows",
         "Pequeno" => "&Pequeno",
         "Médio" => "&Médio",
         "Grande" => "&Grande",
@@ -76,6 +79,12 @@ fn entries(m: &Model, debug: Option<&Debug>) -> Vec<Entry> {
         out.push(item(d.next, "&Próximo passo", false));
         if let Some(back) = d.back {
             out.push(item(back, "Pergunta &anterior", false));
+        }
+        if let Some(note) = d.note {
+            out.push(item(note, "Inc&luir resposta", false));
+        }
+        if let Some(copy) = d.copy {
+            out.push(item(copy, "Copiar como Mar&kdown", false));
         }
         out.push(item(m.debug.0, m.debug.1, false));
         out.push(Entry::Separator);
@@ -231,6 +240,7 @@ mod tests {
             switches: [
                 "Modo Trash",
                 "Palavrões",
+                "Modo Padrinho",
                 "Sempre no topo",
                 "Som",
                 "Mostrar Jorge",
@@ -243,6 +253,7 @@ mod tests {
             reset: 20,
             quit: 21,
             trash: false,
+            godfather: false,
             saving: false,
         }
     }
@@ -276,6 +287,8 @@ mod tests {
             question: "1/5: E aí?".into(),
             next: 30,
             back: Some(31),
+            note: Some(32),
+            copy: Some(33),
         };
         let with_debug = entries(&model(), Some(&debug));
         check_level(&with_debug);

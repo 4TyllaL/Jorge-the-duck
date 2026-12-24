@@ -30,6 +30,31 @@ const NORMAL_SQUEEZE: &[&str] = &[
     "Isso foi um abraço, né?",
 ];
 
+/// Modo Padrinho: calmo, formal e cheio de favores a cobrar.
+const GODFATHER_TALK: &[&str] = &[
+    "Você vem à minha lagoa pedir um favor.",
+    "Senta. Me conta quem fez isso com o seu código.",
+    "Vou fazer ao bug uma proposta irrecusável.",
+    "Esse null... ele não é da família.",
+    "Um dia vou te pedir um favor: escreve os testes.",
+    "Nunca vá contra a família. Nem contra a main.",
+    "Não é pessoal. É code review.",
+    "O log falou. O log sempre fala.",
+    "Quem fez esse deploy na sexta? Quero nomes.",
+    "Essa função sabe demais. Divide ela.",
+    "Deixa o bug. Leva o pão.",
+    "Respeito se conquista. Cobertura também.",
+];
+
+const GODFATHER_SQUEEZE: &[&str] = &[
+    "Cuidado com o terno.",
+    "Você me aperta na minha própria casa?",
+    "Isso é falta de respeito. Quack.",
+    "O charuto, criatura. O charuto.",
+    "Vou lembrar desse abraço.",
+    "Amassou a rosa. A família vai saber.",
+];
+
 /// Modo Trash, por nível de irritação.
 const TRASH_LOW: &[&str] = &[
     "Ih, lá vem.",
@@ -120,6 +145,8 @@ const SWEAR_MAX: &[&str] = &[
 pub struct DialogueState {
     /// Palavrões no Modo Trash.
     pub swearing: bool,
+    /// Fala como o Padrinho.
+    pub godfather: bool,
     normal_talk_idx: usize,
     normal_squeeze_idx: usize,
     trash_idx: usize,
@@ -166,7 +193,12 @@ impl DialogueState {
             let pool = trash_pool(tier, self.swearing);
             Self::pick_no_repeat(pool, &mut self.trash_idx, self.last_line)
         } else {
-            Self::pick_no_repeat(NORMAL_TALK, &mut self.normal_talk_idx, self.last_line)
+            let pool = if self.godfather {
+                GODFATHER_TALK
+            } else {
+                NORMAL_TALK
+            };
+            Self::pick_no_repeat(pool, &mut self.normal_talk_idx, self.last_line)
         };
         self.show(line, 4.2);
         line
@@ -188,7 +220,12 @@ impl DialogueState {
             let pool = trash_pool(bumped, self.swearing);
             Self::pick_no_repeat(pool, &mut self.trash_idx, self.last_line)
         } else {
-            Self::pick_no_repeat(NORMAL_SQUEEZE, &mut self.normal_squeeze_idx, self.last_line)
+            let pool = if self.godfather {
+                GODFATHER_SQUEEZE
+            } else {
+                NORMAL_SQUEEZE
+            };
+            Self::pick_no_repeat(pool, &mut self.normal_squeeze_idx, self.last_line)
         };
         self.show(line, 2.9);
         line
@@ -286,6 +323,8 @@ mod tests {
         for pool in [
             NORMAL_TALK,
             NORMAL_SQUEEZE,
+            GODFATHER_TALK,
+            GODFATHER_SQUEEZE,
             TRASH_LOW,
             TRASH_MEDIUM,
             TRASH_HIGH,
@@ -296,6 +335,16 @@ mod tests {
                 assert!(!words.iter().any(|w| lower.contains(w)), "{line}");
             }
         }
+    }
+
+    #[test]
+    fn the_godfather_has_his_own_lines() {
+        let mut d = DialogueState {
+            godfather: true,
+            ..DialogueState::default()
+        };
+        assert!(GODFATHER_TALK.contains(&d.next_talk(false, IrritationTier::Low)));
+        assert!(GODFATHER_SQUEEZE.contains(&d.next_squeeze_reaction(false, IrritationTier::Low)));
     }
 
     #[test]

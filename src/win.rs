@@ -10,7 +10,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     FF_DONTCARE, HFONT, OUT_DEFAULT_PRECIS,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, MessageBoxW, SetWindowLongPtrW, GWLP_USERDATA, MB_ICONWARNING,
+    GetForegroundWindow, GetWindowLongPtrW, MessageBoxW, SetForegroundWindow, SetWindowLongPtrW,
+    GWLP_USERDATA, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO,
 };
 
 /// UTF-16 null-terminated string for Win32 `...W` APIs.
@@ -27,6 +28,23 @@ pub fn warn_user(owner: HWND, text: &str) {
             w("Jorge the Duck").as_ptr(),
             MB_ICONWARNING,
         );
+    }
+}
+
+/// Pergunta sim ou não, com "não" como padrão, e devolve o foco a quem o tinha.
+pub fn confirm(owner: HWND, text: &str) -> bool {
+    unsafe {
+        let previous = GetForegroundWindow();
+        let answer = MessageBoxW(
+            owner,
+            w(text).as_ptr(),
+            w("Jorge the Duck").as_ptr(),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
+        );
+        if !previous.is_null() {
+            SetForegroundWindow(previous);
+        }
+        answer == IDYES
     }
 }
 

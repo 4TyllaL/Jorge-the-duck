@@ -4,6 +4,8 @@
 //! and lean frames during dragging NEVER clip or distort the uniform 1px outline).
 //! Zero floating-point resampling is used anywhere.
 
+use crate::costume;
+
 pub const SPRITE_W: usize = 36;
 pub const SPRITE_H: usize = 32;
 
@@ -25,6 +27,15 @@ pub fn palette_color(ch: u8) -> [u8; 4] {
         b'E' => [36, 23, 18, 255],    // Deep eye pupil (#241712)
         b'W' => [255, 255, 255, 255], // 1px eye specular glint (#FFFFFF)
         b'G' => [28, 20, 16, 44],     // Soft ground shadow
+        // Modo Padrinho.
+        b'K' => [58, 57, 70, 255],    // Terno e chapéu
+        b'k' => [92, 91, 108, 255],   // Lapela e brilho do tecido
+        b'J' => [38, 37, 47, 255],    // Dobra escura do terno
+        b'R' => [196, 36, 48, 255],   // Fita do chapéu e rosa
+        b'C' => [134, 82, 40, 255],   // Charuto
+        b'F' => [255, 92, 32, 255],   // Brasa
+        b'A' => [206, 204, 200, 255], // Cinza
+        b'g' => [226, 226, 226, 170], // Fumaça
         _ => [0, 0, 0, 0],
     }
 }
@@ -300,7 +311,7 @@ const WING_UP: [&str; 6] = [
     ".OO.....", "OYYO....", "OYYYO...", ".OSYYO..", "..OSYYO.", "...OSSYO",
 ];
 
-fn stamp(g: &mut Grid, art: &[&str], x: usize, y: usize) {
+pub(crate) fn stamp(g: &mut Grid, art: &[&str], x: usize, y: usize) {
     for (dy, row) in art.iter().enumerate() {
         for (dx, c) in row.bytes().enumerate() {
             if c != b'.' && y + dy < SPRITE_H && x + dx < SPRITE_W {
@@ -391,18 +402,28 @@ fn apply_face(g: &mut Grid, face: Face, dy: usize) {
 }
 
 /// Corpo no ar: o Idle sem sombra, 3 linhas acima, para os pés caberem embaixo.
-fn airborne_body(face: Face) -> Grid {
+fn airborne_body(face: Face, godfather: bool) -> Grid {
     let mut base = parse_rows(&IDLE_FRAME);
     base[30] = [b'.'; SPRITE_W];
     apply_face(&mut base, face, 0);
+    if godfather {
+        costume::dress_front(&mut base, Pose::Stand);
+    }
     let mut out = [[b'.'; SPRITE_W]; SPRITE_H];
     out[..SPRITE_H - 3].copy_from_slice(&base[3..]);
     out
 }
 
-fn wings_up(g: &mut Grid, y: usize) {
-    stamp(g, &WING_UP, 0, y);
-    for (dy, row) in WING_UP.iter().enumerate() {
+fn wings_up(g: &mut Grid, y: usize, godfather: bool) {
+    let wing = WING_UP.map(|row| {
+        if godfather {
+            costume::sleeve(row)
+        } else {
+            row.to_string()
+        }
+    });
+    stamp(g, &wing.each_ref().map(String::as_str), 0, y);
+    for (dy, row) in wing.iter().enumerate() {
         for (dx, c) in row.bytes().enumerate() {
             if c != b'.' {
                 g[y + dy][SPRITE_W - 1 - dx] = c;
@@ -412,7 +433,7 @@ fn wings_up(g: &mut Grid, y: usize) {
 }
 
 /// Perfil virado para a direita: passada aberta (`wide`) ou pés juntos.
-fn walking(wide: bool, face: Face) -> Grid {
+fn walking(wide: bool, face: Face, godfather: bool) -> Grid {
     let mut g = parse_rows(&SIDE_ROWS);
     // Só o que se vê de lado: olho fechado e sobrancelha.
     match face {
@@ -428,6 +449,10 @@ fn walking(wide: bool, face: Face) -> Grid {
         }
         _ => {}
     }
+    if godfather {
+        costume::dress_side(&mut g);
+        costume::smoke(&mut g, usize::from(wide), 32, 7);
+    }
     let (back, front) = if wide {
         ((9, 26), (19, 27))
     } else {
@@ -440,38 +465,56 @@ fn walking(wide: bool, face: Face) -> Grid {
 
 const ZED: [&str; 4] = ["BBBB", "..B.", ".B..", "BBBB"];
 
+#[cfg(test)]
 pub fn compose(pose: Pose, face: Face) -> Grid {
+    compose_dressed(pose, face, false)
+}
+
+/// O pato numa pose, com ou sem o figurino do Modo Padrinho.
+pub fn compose_dressed(pose: Pose, face: Face, godfather: bool) -> Grid {
+    // Os corpos de frente desenhados à mão, já vestidos.
+    let front = |rows: &[&str; SPRITE_H], face_dy: Option<usize>| {
+        let mut g = parse_rows(rows);
+        if let Some(dy) = face_dy {
+            apply_face(&mut g, face, dy);
+        }
+        if godfather {
+            costume::dress_front(&mut g, pose);
+        }
+        g
+    };
     match pose {
         Pose::Stand => {
-            let mut g = parse_rows(&IDLE_FRAME);
-            apply_face(&mut g, face, 0);
+            let mut g = front(&IDLE_FRAME, Some(0));
+            if godfather {
+                costume::smoke(&mut g, 0, 30, 10);
+            }
             g
         }
         Pose::Breathe => {
-            let base = compose(Pose::Stand, face);
+            let base = front(&IDLE_FRAME, Some(0));
             let mut out = [[b'.'; SPRITE_W]; SPRITE_H];
             out[..21].copy_from_slice(&base[1..22]);
             out[21] = base[22];
             out[22..].copy_from_slice(&base[22..]);
             out[20] = base[21];
+            if godfather {
+                costume::smoke(&mut out, 1, 30, 9);
+            }
             out
         }
-        Pose::Press1 => parse_rows(&SQUEEZE1_FRAME),
-        Pose::Press2 => parse_rows(&PRESS2_ROWS),
-        Pose::Press3 => parse_rows(&SQUEEZE2_FRAME),
-        Pose::Land => {
-            let mut g = parse_rows(&LAND_FRAME);
-            apply_face(&mut g, face, 1);
-            g
-        }
-        Pose::WalkA | Pose::WalkB => walking(pose == Pose::WalkA, face),
+        Pose::Press1 => front(&SQUEEZE1_FRAME, None),
+        Pose::Press2 => front(&PRESS2_ROWS, None),
+        Pose::Press3 => front(&SQUEEZE2_FRAME, None),
+        Pose::Land => front(&LAND_FRAME, Some(1)),
+        Pose::WalkA | Pose::WalkB => walking(pose == Pose::WalkA, face, godfather),
         Pose::WalkLeftA | Pose::WalkLeftB => {
-            let mut g = walking(pose == Pose::WalkLeftA, face);
+            let mut g = walking(pose == Pose::WalkLeftA, face, godfather);
             g.iter_mut().for_each(|row| row.reverse());
             g
         }
         Pose::SleepA | Pose::SleepB => {
-            let mut g = compose(Pose::Land, face);
+            let mut g = compose_dressed(Pose::Land, face, godfather);
             let (x, y) = if pose == Pose::SleepA {
                 (27, 4)
             } else {
@@ -481,7 +524,7 @@ pub fn compose(pose: Pose, face: Face) -> Grid {
             g
         }
         Pose::HangA | Pose::HangB => {
-            let mut g = airborne_body(face);
+            let mut g = airborne_body(face, godfather);
             let (long_x, short_x) = if pose == Pose::HangA {
                 (11, 19)
             } else {
@@ -492,15 +535,15 @@ pub fn compose(pose: Pose, face: Face) -> Grid {
             g
         }
         Pose::Grabbed => {
-            let mut g = airborne_body(face);
-            wings_up(&mut g, 13);
+            let mut g = airborne_body(face, godfather);
+            wings_up(&mut g, 13, godfather);
             stamp(&mut g, &FOOT_SHORT, 8, 27);
             stamp(&mut g, &FOOT_SHORT, 22, 27);
             g
         }
         Pose::Fall => {
-            let mut g = airborne_body(face);
-            wings_up(&mut g, 11);
+            let mut g = airborne_body(face, godfather);
+            wings_up(&mut g, 11, godfather);
             stamp(&mut g, &FOOT_LONG, 10, 27);
             stamp(&mut g, &FOOT_LONG, 20, 27);
             g
@@ -578,7 +621,7 @@ fn premultiplied(ch: u8) -> u32 {
 
 /// O pato parado num ícone quadrado (`size x size`, BGRA premultiplicado).
 pub fn draw_icon_bgra(size: usize) -> Vec<u32> {
-    let grid = compose(Pose::Stand, Face::Normal);
+    let grid = compose_dressed(Pose::Stand, Face::Normal, false);
     (0..size * size)
         .map(|i| {
             let x = (i % size) * SPRITE_W / size;

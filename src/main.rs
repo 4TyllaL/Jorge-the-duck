@@ -3,7 +3,9 @@
 mod a11y;
 mod audio;
 mod bubble;
+mod clipboard;
 mod config;
+mod costume;
 mod debug_mode;
 mod diagnostics;
 mod dialogue;
@@ -13,6 +15,7 @@ mod gfx;
 mod input;
 mod instance;
 mod menu;
+mod note;
 mod persistence;
 mod physics;
 mod roam;

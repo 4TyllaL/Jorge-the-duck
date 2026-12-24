@@ -26,6 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::a11y::{self, Role};
 use crate::gfx::Canvas;
+use crate::note::{self, NoteField};
 use crate::system::Bounds;
 use crate::win::{ui_font, w};
 
@@ -37,6 +38,7 @@ pub const WM_DEBUG_ACTION: u32 = WM_APP + 3;
 pub const DEBUG_ACTION_BACK: usize = 1;
 pub const DEBUG_ACTION_NEXT: usize = 2;
 pub const DEBUG_ACTION_CANCEL: usize = 3;
+pub const DEBUG_ACTION_COPY: usize = 4;
 
 const OUTLINE: u32 = 0xFF3B_2314; // Matches sprite outline (#3B2314)
 const PAPER: u32 = 0xFFFF_FAF0; // Soft warm paper
@@ -100,6 +102,7 @@ struct BubbleHitState {
     back_rect: Option<HitRect>,
     next_rect: Option<HitRect>,
     cancel_rect: Option<HitRect>,
+    copy_rect: Option<HitRect>,
 }
 
 pub struct Bubble {
@@ -108,17 +111,38 @@ pub struct Bubble {
     hit: Box<BubbleHitState>,
     buttons: Vec<HWND>,
     content: Option<Content>,
+    note: NoteField,
 }
 
 #[derive(Clone)]
 enum Content {
     Talk(String),
-    Debug {
-        body: String,
-        accessible: String,
-        progress: Option<String>,
-        can_back: bool,
-        next: String,
+    Debug(DebugView),
+}
+
+/// Um passo do Modo Debug, como o balão o mostra.
+#[derive(Clone)]
+pub struct DebugView {
+    pub body: &'static str,
+    pub accessible: String,
+    pub progress: Option<&'static str>,
+    pub can_back: bool,
+    pub next: &'static str,
+    pub extra: Extra,
+}
+
+/// O que vem entre a pergunta e os botões.
+#[derive(Clone)]
+pub enum Extra {
+    None,
+    /// Campo para responder a pergunta.
+    Note {
+        question: usize,
+        text: String,
+    },
+    /// Botão que copia as anotações; `done` depois de copiar.
+    Copy {
+        done: bool,
     },
 }
 
@@ -167,6 +191,23 @@ impl Bubble {
             hit,
             buttons: Vec::new(),
             content: None,
+            note: NoteField::new(hwnd, owner, hinstance, topmost),
+        }
+    }
+
+    /// A pergunta do campo de anotação e o que está escrito nele agora.
+    pub unsafe fn note(&self) -> Option<(usize, String)> {
+        self.note.current()
+    }
+
+    /// Apaga o que sobrou no campo ao encerrar o Modo Debug.
+    pub unsafe fn forget_note(&mut self) {
+        self.note.forget();
+    }
+
+    pub unsafe fn focus_note(&self) {
+        if self.visible {
+            self.note.focus();
         }
     }
 
@@ -182,24 +223,7 @@ impl Bubble {
             Some(Content::Talk(text)) => {
                 self.show(&text, anchor, bounds, dpi);
             }
-            Some(Content::Debug {
-                body,
-                accessible,
-                progress,
-                can_back,
-                next,
-            }) => {
-                self.show_debug(
-                    &body,
-                    &accessible,
-                    progress.as_deref(),
-                    can_back,
-                    &next,
-                    anchor,
-                    bounds,
-                    dpi,
-                );
-            }
+            Some(Content::Debug(view)) => self.show_debug(view, anchor, bounds, dpi),
             None => {}
         }
     }
@@ -218,15 +242,18 @@ impl Bubble {
         } else {
             HWND_NOTOPMOST
         };
-        SetWindowPos(
-            self.hwnd,
-            after,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+        // O campo por último: ele fica por cima do balão.
+        for hwnd in [self.hwnd, self.note.window()] {
+            SetWindowPos(
+                hwnd,
+                after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
     }
 
     /// Show a simple talk/reaction speech bubble. Returns suggested duration (seconds).
@@ -234,11 +261,7 @@ impl Bubble {
         if self.hwnd.is_null() {
             return 0.0;
         }
-        self.hit.debug_mode = false;
-        self.hit.back_rect = None;
-        self.hit.next_rect = None;
-        self.hit.cancel_rect = None;
-        self.set_buttons(&[]);
+        self.clear_debug();
 
         let s = |v: i32| v * dpi.max(96) as i32 / 96;
         let u = (dpi.max(96) as i32 / 48).max(2);
@@ -311,14 +334,9 @@ impl Bubble {
     }
 
     /// Show a compact interactive Debugging Mode bubble with navigation buttons.
-    #[allow(clippy::too_many_arguments)]
     pub unsafe fn show_debug(
         &mut self,
-        body_text: &str,
-        accessible_text: &str,
-        progress: Option<&str>,
-        can_go_back: bool,
-        next_label: &str,
+        view: DebugView,
         anchor: (i32, i32),
         bounds: Bounds,
         dpi: u32,
@@ -332,12 +350,18 @@ impl Bubble {
         let btn_h = s(24);
         let top_h = s(18);
         let gap = s(6);
-        let min_w = s(228);
+        // Com o campo ou o botão de copiar, o balão ganha largura e uma faixa.
+        let (min_w, extra_h) = match view.extra {
+            Extra::None => (s(228), 0),
+            Extra::Note { .. } => (s(260), s(note::HEIGHT) + gap),
+            Extra::Copy { .. } => (s(260), btn_h + gap),
+        };
+        let next_label = view.next;
 
         let font_body = ui_font(s(13), FW_SEMIBOLD);
         let font_small = ui_font(s(11), FW_BOLD);
 
-        let mut wide_body = w(body_text);
+        let mut wide_body = w(view.body);
         let measure = CreateCompatibleDC(null_mut());
         let old = SelectObject(measure, font_body);
         let mut text_rect = RECT {
@@ -359,7 +383,7 @@ impl Bubble {
         let content_w = text_rect.right.max(min_w - 2 * (pad + u));
         let width = content_w + 2 * (pad + u);
         let th = text_rect.bottom.max(s(18));
-        let body = u + s(6) + top_h + gap + th + pad + btn_h + pad + u;
+        let body = u + s(6) + top_h + gap + th + pad + extra_h + btn_h + pad + u;
         let height = body + 3 * u;
 
         let (left, top) = bounds.clamp_rect(anchor.0 - width / 2, anchor.1 - height, width, height);
@@ -405,7 +429,18 @@ impl Bubble {
             y1: by + btn_h,
         });
 
-        let back_rect = if can_go_back {
+        self.hit.copy_rect = matches!(view.extra, Extra::Copy { .. }).then(|| {
+            let (x0, y0) = (u + pad, by - extra_h);
+            draw_pixel_button(&mut canvas, x0, y0, content_w, btn_h, 1, BTN_BG);
+            HitRect {
+                x0,
+                y0,
+                x1: x0 + content_w,
+                y1: y0 + btn_h,
+            }
+        });
+
+        let back_rect = if view.can_back {
             let bw = s(76);
             let bx = u + pad;
             draw_pixel_button(&mut canvas, bx, by, bw, btn_h, 1, BTN_BG);
@@ -429,7 +464,7 @@ impl Bubble {
         // Progress badge ("2/5") or mode label.
         let old_f = SelectObject(canvas.dc, font_small);
         SetTextColor(canvas.dc, MUTED);
-        let badge = progress.unwrap_or("DEBUG");
+        let badge = view.progress.unwrap_or("DEBUG");
         let mut badge_rc = RECT {
             left: u + pad,
             top: cy,
@@ -476,6 +511,27 @@ impl Bubble {
                 wb.as_mut_ptr(),
                 -1,
                 &mut brc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+
+        if let (Some(r), Extra::Copy { done }) = (self.hit.copy_rect, &view.extra) {
+            let mut rc = RECT {
+                left: r.x0,
+                top: r.y0,
+                right: r.x1,
+                bottom: r.y1,
+            };
+            let mut label = w(if *done {
+                "Copiado! Copiar de novo"
+            } else {
+                "Copiar como Markdown"
+            });
+            DrawTextW(
+                canvas.dc,
+                label.as_mut_ptr(),
+                -1,
+                &mut rc,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
         }
@@ -533,29 +589,50 @@ impl Bubble {
         if let Some(r) = self.hit.next_rect {
             buttons.push((DEBUG_ACTION_NEXT, next_name, r));
         }
+        if let (Some(r), Extra::Copy { done }) = (self.hit.copy_rect, &view.extra) {
+            let name = if *done {
+                "Copiado. Copiar anotações de novo"
+            } else {
+                "Copiar anotações como Markdown"
+            };
+            buttons.push((DEBUG_ACTION_COPY, name, r));
+        }
         if let Some(r) = self.hit.cancel_rect {
             buttons.push((DEBUG_ACTION_CANCEL, "Fechar Modo Debug", r));
         }
         self.set_buttons(&buttons);
-        SetWindowTextW(self.hwnd, w(accessible_text).as_ptr());
+        SetWindowTextW(self.hwnd, w(&view.accessible).as_ptr());
         ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
         self.visible = true;
-        self.content = Some(Content::Debug {
-            body: body_text.to_string(),
-            accessible: accessible_text.to_string(),
-            progress: progress.map(str::to_string),
-            can_back: can_go_back,
-            next: next_label.to_string(),
-        });
+        if let Extra::Note { question, text } = &view.extra {
+            let rect = (
+                left + u + pad,
+                top + by - extra_h,
+                content_w,
+                s(note::HEIGHT),
+            );
+            self.note.show(*question, text, rect, dpi.max(96) as i32);
+        } else {
+            self.note.forget();
+        }
+        self.content = Some(Content::Debug(view));
     }
 
-    pub unsafe fn hide(&mut self) {
-        self.content = None;
+    /// Tira os controles do Modo Debug. O texto do campo de anotação continua
+    /// guardado nele até `forget_note`.
+    unsafe fn clear_debug(&mut self) {
         self.hit.debug_mode = false;
         self.hit.back_rect = None;
         self.hit.next_rect = None;
         self.hit.cancel_rect = None;
+        self.hit.copy_rect = None;
+        self.note.hide();
         self.set_buttons(&[]);
+    }
+
+    pub unsafe fn hide(&mut self) {
+        self.content = None;
+        self.clear_debug();
         if !self.hwnd.is_null() && self.visible {
             ShowWindow(self.hwnd, SW_HIDE);
             SetWindowTextW(self.hwnd, w("").as_ptr());
@@ -644,6 +721,8 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             PostMessageW(st.owner, WM_DEBUG_ACTION, DEBUG_ACTION_CANCEL, 0);
                         } else if st.next_rect.is_some_and(|r| r.contains(x, y)) {
                             PostMessageW(st.owner, WM_DEBUG_ACTION, DEBUG_ACTION_NEXT, 0);
+                        } else if st.copy_rect.is_some_and(|r| r.contains(x, y)) {
+                            PostMessageW(st.owner, WM_DEBUG_ACTION, DEBUG_ACTION_COPY, 0);
                         } else if st.back_rect.is_some_and(|r| r.contains(x, y)) {
                             PostMessageW(st.owner, WM_DEBUG_ACTION, DEBUG_ACTION_BACK, 0);
                         }
@@ -689,16 +768,18 @@ mod button_tests {
                     right: 1920,
                     bottom: 1040,
                 };
-                bubble.show_debug(
-                    "Pergunta de teste",
-                    "1/5: Pergunta de teste",
-                    Some("1/5"),
-                    true,
-                    "Próxima →",
-                    (900, 900),
-                    bounds,
-                    96,
-                );
+                let view = DebugView {
+                    body: "Pergunta de teste",
+                    accessible: "1/5: Pergunta de teste".into(),
+                    progress: Some("1/5"),
+                    can_back: true,
+                    next: "Próxima →",
+                    extra: Extra::Note {
+                        question: 0,
+                        text: "ação\r\nlinha 2".into(),
+                    },
+                };
+                bubble.show_debug(view.clone(), (900, 900), bounds, 96);
                 assert!(bubble.is_visible());
                 let controls = bubble.buttons.clone();
                 let mut previous_width = 0;
@@ -732,6 +813,32 @@ mod button_tests {
                 bubble.reposition((900, 900), bounds, 96);
                 assert!(!bubble.is_visible());
                 assert!(bubble.buttons.is_empty());
+
+                // Escondido (arrasto), o texto fica; a mesma pergunta não o troca.
+                let typed = Some((0, "ação\r\nlinha 2".to_string()));
+                assert_eq!(bubble.note(), typed);
+                let mut again = view.clone();
+                again.extra = Extra::Note {
+                    question: 0,
+                    text: "velho".into(),
+                };
+                bubble.show_debug(again, (900, 900), bounds, 96);
+                assert_eq!(bubble.note(), typed, "não sobrescreve o que foi digitado");
+                let mut other = view.clone();
+                other.extra = Extra::Note {
+                    question: 1,
+                    text: String::new(),
+                };
+                bubble.show_debug(other, (900, 900), bounds, 96);
+                assert_eq!(bubble.note(), Some((1, String::new())));
+                let mut end = view.clone();
+                end.extra = Extra::Copy { done: false };
+                bubble.show_debug(end, (900, 900), bounds, 96);
+                assert_eq!(bubble.note(), None, "na conclusão não há campo");
+                assert!(bubble
+                    .buttons
+                    .iter()
+                    .any(|&b| GetDlgCtrlID(b) == DEBUG_ACTION_COPY as i32));
             }
             DestroyWindow(owner);
         }

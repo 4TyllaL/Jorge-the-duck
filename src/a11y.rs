@@ -8,9 +8,9 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, GetParent, GetWindowLongPtrW, SendMessageW,
-    SetWindowLongPtrW, BM_SETCHECK, BS_CHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, GWLP_USERDATA,
-    GWLP_WNDPROC, HTTRANSPARENT, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_NCHITTEST, WM_SETFOCUS, WNDPROC,
-    WS_CHILD, WS_TABSTOP, WS_VISIBLE,
+    SetWindowLongPtrW, SetWindowTextW, BM_SETCHECK, BS_CHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON,
+    GWLP_USERDATA, GWLP_WNDPROC, HTTRANSPARENT, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_NCHITTEST,
+    WM_SETFOCUS, WNDPROC, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::win::w;
@@ -35,10 +35,10 @@ pub unsafe fn button(
     role: Role,
     (x, y, width, height): (i32, i32, i32, i32),
 ) -> HWND {
-    let (style, checked) = match role {
-        Role::Button => (BS_PUSHBUTTON, false),
-        Role::Check(on) => (BS_CHECKBOX, on),
-        Role::Radio(on) => (BS_RADIOBUTTON, on),
+    let style = match role {
+        Role::Button => BS_PUSHBUTTON,
+        Role::Check(_) => BS_CHECKBOX,
+        Role::Radio(_) => BS_RADIOBUTTON,
     };
     let hwnd = CreateWindowExW(
         0,
@@ -55,11 +55,24 @@ pub unsafe fn button(
         null(),
     );
     if !hwnd.is_null() {
-        SendMessageW(hwnd, BM_SETCHECK, checked as usize, 0);
+        set_checked(hwnd, role);
         let original = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc as *const () as isize);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, original);
     }
     hwnd
+}
+
+unsafe fn set_checked(hwnd: HWND, role: Role) {
+    let checked = matches!(role, Role::Check(true) | Role::Radio(true));
+    SendMessageW(hwnd, BM_SETCHECK, checked as usize, 0);
+}
+
+/// Atualiza nome e estado sem recriar o botão, que pode estar com o foco.
+pub unsafe fn update(hwnd: HWND, name: &str, role: Role) {
+    if !hwnd.is_null() {
+        SetWindowTextW(hwnd, w(name).as_ptr());
+        set_checked(hwnd, role);
+    }
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

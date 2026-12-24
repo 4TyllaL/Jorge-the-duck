@@ -3,7 +3,7 @@
 //! baixo do desenho há botões nativos, que o leitor de tela enxerga.
 //! A escolha volta para a janela do pato como `WM_COMMAND`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 
@@ -37,6 +37,11 @@ const WM_PICK: u32 = WM_APP + 6;
 /// Fecha se o painel ainda estiver inativo.
 const WM_CLOSE_IF_INACTIVE: u32 = WM_APP + 7;
 const WM_RELAYOUT: u32 = WM_APP + 10;
+
+thread_local! {
+    /// O painel aberto, se houver.
+    static OPEN: Cell<HWND> = const { Cell::new(null_mut()) };
+}
 
 const WIDTH: i32 = 232;
 const HEADER_H: i32 = 76;
@@ -85,6 +90,7 @@ pub struct Model {
     pub reset: usize,
     pub quit: usize,
     pub trash: bool,
+    pub godfather: bool,
     pub saving: bool,
 }
 
@@ -100,20 +106,15 @@ pub fn layout(m: &Model) -> (Vec<Item>, i32) {
         kind: Kind::Primary,
         rect: (left, y, inner, 32),
     });
-    y += 38;
-    for (index, (id, label)) in [(m.debug.0, m.debug.1), (m.monitor, "Monitor")]
-        .into_iter()
-        .enumerate()
-    {
-        items.push(Item {
-            id,
-            label,
-            group: "",
-            kind: Kind::Segment { on: false },
-            rect: (left + index as i32 * (inner / 2), y, inner / 2, 26),
-        });
-    }
-    y += 34;
+    y += 36;
+    items.push(Item {
+        id: m.debug.0,
+        label: m.debug.1,
+        group: "",
+        kind: Kind::Primary,
+        rect: (left, y, inner, 32),
+    });
+    y += 40;
     let seg = inner / 3;
     for (group, row) in [("Tamanho", m.sizes), ("Comportamento", m.modes)] {
         for (i, (id, label, on)) in row.into_iter().enumerate() {
@@ -139,22 +140,29 @@ pub fn layout(m: &Model) -> (Vec<Item>, i32) {
         y += ROW_H;
     }
     y += 8;
-    for (i, (id, label)) in [(m.reset, "Voltar ao canto"), (m.quit, "Sair")]
-        .into_iter()
-        .enumerate()
-    {
+    let half = inner / 2;
+    for (id, label, rect) in [
+        (m.monitor, "Monitor", (left, y, half, ROW_H)),
+        (m.reset, "Voltar ao canto", (left + half, y, half, ROW_H)),
+        (m.quit, "Sair", (left, y + ROW_H, inner, ROW_H)),
+    ] {
         items.push(Item {
             id,
             label,
             group: "",
             kind: Kind::Plain,
-            rect: (left + i as i32 * (inner / 2), y, inner / 2, ROW_H),
+            rect,
         });
     }
-    (items, y + ROW_H + 10)
+    (items, y + 2 * ROW_H + 10)
 }
 
 impl Item {
+    /// Ajustes deixam o painel aberto, para mudar vários de uma vez; ações fecham.
+    fn keeps_open(&self) -> bool {
+        matches!(self.kind, Kind::Switch { .. } | Kind::Segment { .. })
+    }
+
     /// O que o leitor de tela anuncia.
     fn name(&self) -> String {
         if self.label == "Monitor" {
@@ -170,8 +178,8 @@ impl Item {
     fn role(&self) -> Role {
         match self.kind {
             Kind::Switch { on } => Role::Check(on),
-            Kind::Segment { on } if !self.group.is_empty() => Role::Radio(on),
-            _ => Role::Button,
+            Kind::Segment { on } => Role::Radio(on),
+            Kind::Primary | Kind::Plain => Role::Button,
         }
     }
 }
@@ -191,6 +199,7 @@ struct Panel {
     canvas: Canvas,
     items: Vec<Item>,
     trash: bool,
+    godfather: bool,
     saving: bool,
     hover: Option<usize>,
     focus: Option<usize>,
@@ -278,7 +287,11 @@ impl Panel {
             pixel_scale: scale,
             pixels: self.canvas.pixels(),
         };
-        sprite::draw_grid_bgra(&sprite::compose(Pose::Stand, face), &mut dst, 0.0);
+        sprite::draw_grid_bgra(
+            &sprite::compose_dressed(Pose::Stand, face, self.godfather),
+            &mut dst,
+            0.0,
+        );
 
         let title = self.scaled((88, 18, WIDTH - 96, 22));
         self.text("Jorge the Duck", title, 16, true, INK, false);
@@ -286,6 +299,8 @@ impl Panel {
             "salvando ajustes..."
         } else if self.trash {
             "modo trash. se vira."
+        } else if self.godfather {
+            "peça com respeito"
         } else {
             "ouvindo seus bugs"
         };
@@ -381,6 +396,33 @@ unsafe fn choose(hwnd: HWND, owner: HWND, previous: HWND, id: usize) {
     PostMessageW(owner, WM_COMMAND, id, 0);
 }
 
+pub fn is_open() -> bool {
+    !OPEN.get().is_null()
+}
+
+/// Mostra no painel aberto o estado confirmado, no desenho e nos botões nativos.
+pub unsafe fn refresh(model: &Model) {
+    let hwnd = OPEN.get();
+    let Some(state) = win::window_state::<Panel>(hwnd) else {
+        return;
+    };
+    let (items, _) = layout(model);
+    let buttons: Vec<_> = items.iter().map(|i| (i.name(), i.role())).collect();
+    {
+        let Ok(mut p) = state.try_borrow_mut() else {
+            return;
+        };
+        p.items = items;
+        p.trash = model.trash;
+        p.godfather = model.godfather;
+        p.saving = model.saving;
+        p.draw(hwnd, None);
+    }
+    for (index, (name, role)) in buttons.iter().enumerate() {
+        a11y::update(GetDlgItem(hwnd, index as i32 + 1), name, *role);
+    }
+}
+
 /// Abre o painel acima e à direita de `at`, sempre dentro da área útil.
 pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds) {
     let hinstance = GetModuleHandleW(null());
@@ -427,6 +469,7 @@ pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds) {
         canvas,
         items,
         trash: model.trash,
+        godfather: model.godfather,
         saving: model.saving,
         hover: None,
         focus: None,
@@ -434,6 +477,7 @@ pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds) {
         dpi,
     }));
     win::set_window_state(hwnd, Rc::clone(&state));
+    OPEN.set(hwnd);
     let pos = bounds.clamp_rect(at.x, at.y - height, width, height);
     state.borrow_mut().draw(hwnd, Some(pos));
     ShowWindow(hwnd, SW_SHOW);
@@ -565,12 +609,17 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             0
         }
         WM_PICK => {
-            let picked = state
-                .try_borrow()
-                .ok()
-                .and_then(|p| p.items.get(wp).map(|i| (p.owner, p.previous, i.id)));
-            if let Some((owner, previous, id)) = picked {
-                choose(hwnd, owner, previous, id);
+            let picked = state.try_borrow().ok().and_then(|p| {
+                p.items
+                    .get(wp)
+                    .map(|i| (p.owner, p.previous, i.id, i.keeps_open()))
+            });
+            match picked {
+                Some((owner, _, id, true)) => {
+                    PostMessageW(owner, WM_COMMAND, id, 0);
+                }
+                Some((owner, previous, id, false)) => choose(hwnd, owner, previous, id),
+                None => {}
             }
             0
         }
@@ -624,6 +673,10 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             0
         }
         WM_NCDESTROY => {
+            // Outro painel pode já ter aberto no lugar deste.
+            if OPEN.get() == hwnd {
+                OPEN.set(null_mut());
+            }
             let _ = win::take_window_state::<Panel>(hwnd);
             0
         }
@@ -653,6 +706,7 @@ mod tests {
             switches: [
                 "Modo Trash",
                 "Palavrões",
+                "Modo Padrinho",
                 "Sempre no topo",
                 "Som",
                 "Mostrar Jorge",
@@ -665,6 +719,7 @@ mod tests {
             reset: 10,
             quit: 11,
             trash: false,
+            godfather: false,
             saving: false,
         }
     }
@@ -713,6 +768,7 @@ mod tests {
                 canvas,
                 items,
                 trash: false,
+                godfather: false,
                 saving: false,
                 hover: None,
                 focus: Some(2),
@@ -787,6 +843,26 @@ mod tests {
     }
 
     #[test]
+    fn settings_keep_the_panel_open_and_actions_close_it() {
+        let (items, _) = layout(&sample());
+        let closing: Vec<_> = items
+            .iter()
+            .filter(|i| !i.keeps_open())
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(
+            closing,
+            [
+                "Falar comigo",
+                "Cancelar Debug",
+                "Monitor",
+                "Voltar ao canto",
+                "Sair"
+            ]
+        );
+    }
+
+    #[test]
     fn focus_order_wraps_both_ways() {
         assert_eq!(step(0, 15, false), 1);
         assert_eq!(step(14, 15, false), 0);
@@ -813,6 +889,7 @@ mod tests {
             reset: 10,
             quit: 11,
             trash: false,
+            godfather: false,
             saving: false,
         };
         let (items, _) = layout(&model);
@@ -841,6 +918,7 @@ mod tests {
             reset: 10,
             quit: 11,
             trash: false,
+            godfather: false,
             saving: false,
         };
         let (items, height) = layout(&model);

@@ -243,11 +243,9 @@ try {
         Assert ((Focused) -eq 'Som') "Tab não chegou em 'Som'"
         Key 0x20
         Until { (Config 'sound_enabled') -eq 'true' } "Espaço não ligou o Som"
-        Until { -not (Visible (Panel)) } "o painel não fechou após escolher"
-        Focus-Kept "depois de escolher pelo teclado"
-        Open-Panel; Until { (Focused) -eq 'Falar comigo' } "sem foco ao reabrir"
-        for ($i = 0; $i -lt 20 -and (Focused) -ne 'Som'; $i++) { Key 0x09 }
-        Assert ((Control (Panel) 'Som').Checked) "o estado exposto não mudou"
+        Until { (Control (Panel) 'Som').Checked } "o estado exposto não mudou"
+        Assert (Visible (Panel)) "um ajuste não deveria fechar o painel"
+        Assert ((Focused) -eq 'Som') "o foco saiu de 'Som': $(Focused)"
         Key 0x0D
         Until { (Config 'sound_enabled') -eq 'false' } "Enter não desligou o Som"
     }

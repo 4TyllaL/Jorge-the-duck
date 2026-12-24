@@ -33,8 +33,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::audio;
 use crate::bubble::{
-    Bubble, DEBUG_ACTION_BACK, DEBUG_ACTION_CANCEL, DEBUG_ACTION_NEXT, WM_BUBBLE_CLICK,
-    WM_DEBUG_ACTION,
+    Bubble, DebugView, Extra, DEBUG_ACTION_BACK, DEBUG_ACTION_CANCEL, DEBUG_ACTION_COPY,
+    DEBUG_ACTION_NEXT, WM_BUBBLE_CLICK, WM_DEBUG_ACTION,
 };
 use crate::config::{self, Behavior, Config, Size};
 use crate::debug_mode::{DebugExpression, DebugSession, DebugStep};
@@ -117,7 +117,7 @@ struct AppState {
     tray: Tray,
     canvas: Option<Canvas>,
     pixel_scale: usize,
-    last_render: Option<(Pose, Face, i32, i32)>,
+    last_render: Option<(Pose, Face, i32, i32, bool)>,
     active_timer_running: bool,
     idle_timer_running: bool,
     roam_timer_running: bool,
@@ -137,9 +137,26 @@ struct AppState {
     return_after_fall: bool,
     /// O botão direito foi apertado no ícone da bandeja (e não uma tecla).
     tray_right_click: bool,
+    /// A pergunta sobre descartar as anotações está na tela.
+    asking_discard: bool,
 }
 
 impl AppState {
+    /// Traz para a sessão o que está escrito no campo de anotação.
+    unsafe fn keep_note(&mut self) {
+        if let Some((question, text)) = self.bubble.note() {
+            self.debug_session.set_note(question, &text);
+        }
+    }
+
+    /// Encerra o Modo Debug e apaga as anotações da memória.
+    unsafe fn end_debug(&mut self) {
+        self.debug_session.cancel();
+        self.bubble.hide();
+        self.bubble.forget_note();
+        self.duck.mood = DuckMood::Idle;
+    }
+
     unsafe fn ensure_canvas(&mut self, dpi: u32) {
         let scale = pixel_scale_for_dpi(dpi, self.config.size);
         let (w, h) = window_size_for_scale(scale);
@@ -152,6 +169,13 @@ impl AppState {
             self.pixel_scale = scale;
             self.last_render = None;
         }
+    }
+
+    /// Leva o temperamento escolhido às falas.
+    fn apply_temper(&mut self) {
+        self.dialogue.swearing = self.config.swearing;
+        self.dialogue.godfather = self.config.godfather;
+        self.debug_session.swearing = self.config.swearing;
     }
 
     unsafe fn render_duck(&mut self, hwnd: HWND, force: bool) {
@@ -181,7 +205,8 @@ impl AppState {
         }
         let lean = self.physics.lean;
         let rows = self.duck.squash_rows();
-        let key = (pose, face, (lean * 4.0).round() as i32, rows);
+        let godfather = self.config.godfather;
+        let key = (pose, face, (lean * 4.0).round() as i32, rows, godfather);
         if !force && self.last_render == Some(key) {
             return;
         }
@@ -199,7 +224,7 @@ impl AppState {
                 origin_y: PAD_LOG_Y * scale,
                 pixel_scale: scale,
             };
-            let grid = sprite::squash(&sprite::compose(pose, face), rows);
+            let grid = sprite::squash(&sprite::compose_dressed(pose, face, godfather), rows);
             sprite::draw_grid_bgra(&grid, &mut dst, lean);
             if canvas.present(hwnd, None) {
                 self.last_render = Some(key);
@@ -234,6 +259,8 @@ impl AppState {
     }
 
     unsafe fn show_debug_bubble(&mut self, hwnd: HWND) {
+        // Antes de trocar de pergunta: o campo ainda tem a resposta da anterior.
+        self.keep_note();
         if !self.config.visible || self.hidden_for_fullscreen {
             return;
         }
@@ -252,9 +279,25 @@ impl AppState {
             self.bubble.hide();
             return;
         };
-        let progress = self.debug_session.progress_label();
-        let can_back = self.debug_session.can_go_back();
-        let next_lbl = self.debug_session.next_button_label();
+        let session = &self.debug_session;
+        let extra = match session.step() {
+            DebugStep::Question(question) => Extra::Note {
+                question,
+                text: session.note(question).to_string(),
+            },
+            DebugStep::Conclusion if session.markdown().is_some() => Extra::Copy {
+                done: session.copied(),
+            },
+            _ => Extra::None,
+        };
+        let view = DebugView {
+            body,
+            accessible,
+            progress: session.progress_label(),
+            can_back: session.can_go_back(),
+            next: session.next_button_label(),
+            extra,
+        };
 
         let mut rc = RECT {
             left: 0,
@@ -270,16 +313,8 @@ impl AppState {
             y: anchor_y,
         });
         let dpi = GetDpiForWindow(hwnd).max(96);
-        self.bubble.show_debug(
-            body,
-            &accessible,
-            progress,
-            can_back,
-            next_lbl,
-            (anchor_x, anchor_y),
-            bounds,
-            dpi,
-        );
+        self.bubble
+            .show_debug(view, (anchor_x, anchor_y), bounds, dpi);
     }
 
     unsafe fn set_active_timer(&mut self, hwnd: HWND, running: bool) {
@@ -675,13 +710,12 @@ pub fn run() {
             save_on_settle: save_initial_position,
             return_after_fall: false,
             tray_right_click: false,
+            asking_discard: false,
         }));
 
         {
             let mut st = state.borrow_mut();
-            let swearing = st.config.swearing;
-            st.dialogue.swearing = swearing;
-            st.debug_session.swearing = swearing;
+            st.apply_temper();
         }
         win::set_window_state(hwnd, Rc::clone(&state));
         if SetTimer(hwnd, TIMER_FULLSCREEN_ID, 1000, None) == 0 {
@@ -738,6 +772,7 @@ unsafe fn poll_save(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>) {
                     apply_command(hwnd, state_rc, done.command, &previous);
                 }
                 state_rc.borrow_mut().sync_background_timers(hwnd);
+                refresh_panel(state_rc);
             }
             Err(error) => {
                 let mut st = state_rc.borrow_mut();
@@ -990,6 +1025,7 @@ unsafe extern "system" fn wnd_proc(
                 match wparam {
                     DEBUG_ACTION_BACK => handle_command(hwnd, &state_rc, IDM_DEBUG_BACK),
                     DEBUG_ACTION_NEXT => handle_command(hwnd, &state_rc, IDM_DEBUG_NEXT),
+                    DEBUG_ACTION_COPY => handle_command(hwnd, &state_rc, IDM_DEBUG_COPY),
                     DEBUG_ACTION_CANCEL => handle_command(hwnd, &state_rc, IDM_DEBUG_CANCEL),
                     _ => {}
                 }
@@ -1300,7 +1336,9 @@ mod command_tests {
         assert_eq!(command_id(0, 0), None);
         assert_eq!(command_id(IDM_TALK - 1, 0), None);
         assert_eq!(command_id(IDM_MONITOR, 0), Some(IDM_MONITOR));
-        assert_eq!(command_id(IDM_MONITOR + 1, 0), None);
+        assert_eq!(command_id(IDM_DEBUG_COPY, 0), Some(IDM_DEBUG_COPY));
+        assert_eq!(command_id(IDM_GODFATHER, 0), Some(IDM_GODFATHER));
+        assert_eq!(command_id(IDM_GODFATHER + 1, 0), None);
         // Bits extras não podem ser descartados e virar "Sair".
         assert_eq!(command_id(0x1_0000 | IDM_QUIT, 0), None);
         assert_eq!(command_id(IDM_QUIT, 0x1234), None);

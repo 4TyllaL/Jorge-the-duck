@@ -21,6 +21,9 @@ pub(super) const IDM_DEBUG_BACK: usize = 1017;
 pub(super) const IDM_DEBUG_CANCEL: usize = 1018;
 pub(super) const IDM_SWEAR: usize = 1019;
 pub(super) const IDM_MONITOR: usize = 1020;
+pub(super) const IDM_DEBUG_NOTE: usize = 1021;
+pub(super) const IDM_DEBUG_COPY: usize = 1022;
+pub(super) const IDM_GODFATHER: usize = 1023;
 
 pub(super) fn panel_model(config: &Config, debug_active: bool, saving: bool) -> flyout::Model {
     let size = |id, size: Size, label| (id, label, config.size == size);
@@ -50,6 +53,7 @@ pub(super) fn panel_model(config: &Config, debug_active: bool, saving: bool) -> 
         switches: vec![
             (IDM_TRASH, "Modo Trash", config.trash_mode),
             (IDM_SWEAR, "Palavrões", config.swearing),
+            (IDM_GODFATHER, "Modo Padrinho", config.godfather),
             (IDM_TOPMOST, "Sempre no topo", config.always_on_top),
             (IDM_SOUND, "Som", config.sound_enabled),
             (IDM_VISIBLE, "Mostrar Jorge", config.visible),
@@ -62,6 +66,7 @@ pub(super) fn panel_model(config: &Config, debug_active: bool, saving: bool) -> 
         reset: IDM_RESET_POS,
         quit: IDM_QUIT,
         trash: config.trash_mode,
+        godfather: config.godfather,
         saving,
     }
 }
@@ -70,9 +75,10 @@ pub(super) fn panel_model(config: &Config, debug_active: bool, saving: bool) -> 
 /// teclado ou quando há leitor de tela.
 pub(super) unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>, keyboard: bool) {
     let (model, debug) = {
-        let Ok(st) = state_rc.try_borrow() else {
+        let Ok(mut st) = state_rc.try_borrow_mut() else {
             return;
         };
+        st.keep_note();
         let session = &st.debug_session;
         let debug = session
             .accessible_text(st.config.trash_mode)
@@ -80,6 +86,8 @@ pub(super) unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>,
                 question,
                 next: IDM_DEBUG_NEXT,
                 back: session.can_go_back().then_some(IDM_DEBUG_BACK),
+                note: matches!(session.step(), DebugStep::Question(_)).then_some(IDM_DEBUG_NOTE),
+                copy: session.markdown().is_some().then_some(IDM_DEBUG_COPY),
             });
         (
             panel_model(&st.config, session.is_active(), st.persistence.pending()),
@@ -99,11 +107,55 @@ pub(super) unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>,
 /// O comando de um `WM_COMMAND` recebido pela janela. Qualquer programa do
 /// usuário pode mandar mensagens: só passa exatamente o que o painel envia.
 pub(super) fn command_id(wparam: usize, lparam: isize) -> Option<usize> {
-    (lparam == 0 && (IDM_TALK..=IDM_MONITOR).contains(&wparam)).then_some(wparam)
+    (lparam == 0 && (IDM_TALK..=IDM_GODFATHER).contains(&wparam)).then_some(wparam)
+}
+
+/// Leva ao painel aberto o que acabou de mudar.
+pub(super) unsafe fn refresh_panel(state_rc: &Rc<RefCell<AppState>>) {
+    if !flyout::is_open() {
+        return;
+    }
+    let model = {
+        let st = state_rc.borrow();
+        panel_model(
+            &st.config,
+            st.debug_session.is_active(),
+            st.persistence.pending(),
+        )
+    };
+    flyout::refresh(&model);
+}
+
+/// Encerrar perderia anotações não copiadas? Então pergunta antes.
+unsafe fn may_discard_notes(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>) -> bool {
+    {
+        let mut st = state_rc.borrow_mut();
+        // A caixa de mensagem continua entregando eventos: uma de cada vez.
+        if st.asking_discard {
+            return false;
+        }
+        st.keep_note();
+        if !st.debug_session.has_unsaved_notes() {
+            return true;
+        }
+        st.asking_discard = true;
+    }
+    let discard = win::confirm(
+        hwnd,
+        "Suas anotações ainda não foram copiadas e serão apagadas. Descartar?",
+    );
+    state_rc.borrow_mut().asking_discard = false;
+    discard
 }
 
 pub(super) unsafe fn handle_command(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>, id: usize) {
     crate::diagnostics::event("command", id as i64, 0);
+    let ends_debug = matches!(id, IDM_QUIT | IDM_DEBUG_CANCEL)
+        || (id == IDM_DEBUG_NEXT
+            && state_rc.borrow().debug_session.step() == DebugStep::Conclusion);
+    if ends_debug && !may_discard_notes(hwnd, state_rc) {
+        return;
+    }
     if id == IDM_MONITOR {
         if state_rc.borrow().closing_since.is_some() {
             return;
@@ -156,6 +208,7 @@ pub(super) unsafe fn handle_command(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>
             IDM_TALK | IDM_DEBUG_START => Some(Change::Show),
             IDM_TRASH => Some(Change::Trash),
             IDM_SWEAR => Some(Change::Swearing),
+            IDM_GODFATHER => Some(Change::Godfather),
             IDM_TOPMOST => Some(Change::Topmost),
             IDM_SOUND => Some(Change::Sound),
             IDM_VISIBLE => Some(Change::Visible),
@@ -196,6 +249,7 @@ pub(super) unsafe fn handle_command(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>
         let previous = state_rc.borrow().config.clone();
         apply_command(hwnd, state_rc, id, &previous);
         state_rc.borrow_mut().sync_background_timers(hwnd);
+        refresh_panel(state_rc);
     }
 }
 
@@ -237,7 +291,10 @@ pub(super) unsafe fn apply_command(
             }
             st.dialogue.clear();
             st.roam.interrupt();
-            st.debug_session.start();
+            // Pedir de novo no meio da sessão não apaga o que já foi respondido.
+            if !st.debug_session.is_active() {
+                st.debug_session.start();
+            }
             st.duck.mood = DuckMood::Listening;
             st.render_duck(hwnd, false);
             st.show_debug_bubble(hwnd);
@@ -249,8 +306,7 @@ pub(super) unsafe fn apply_command(
                 st.render_duck(hwnd, false);
                 st.show_debug_bubble(hwnd);
             } else {
-                st.bubble.hide();
-                st.duck.mood = DuckMood::Idle;
+                st.end_debug();
                 st.render_duck(hwnd, false);
             }
         }
@@ -263,30 +319,33 @@ pub(super) unsafe fn apply_command(
         }
         IDM_DEBUG_CANCEL => {
             let mut st = state_rc.borrow_mut();
-            st.debug_session.cancel();
-            st.bubble.hide();
-            st.duck.mood = DuckMood::Idle;
+            st.end_debug();
             st.render_duck(hwnd, false);
         }
-        IDM_TRASH => {
+        IDM_DEBUG_NOTE => state_rc.borrow().bubble.focus_note(),
+        IDM_DEBUG_COPY => {
+            let text = {
+                let mut st = state_rc.borrow_mut();
+                st.keep_note();
+                st.debug_session.markdown()
+            };
+            let Some(text) = text else {
+                return;
+            };
+            if let Err(error) = crate::clipboard::copy(hwnd, &text) {
+                win::warn_user(hwnd, &error);
+                return;
+            }
             let mut st = state_rc.borrow_mut();
-            let next = st.config.trash_mode;
-            if !next {
+            st.debug_session.mark_copied();
+            st.show_debug_bubble(hwnd);
+        }
+        IDM_TRASH | IDM_SWEAR | IDM_GODFATHER => {
+            let mut st = state_rc.borrow_mut();
+            if !st.config.trash_mode {
                 st.duck.irritation = 0.0;
             }
-            let swearing = st.config.swearing;
-            st.dialogue.swearing = swearing;
-            st.debug_session.swearing = swearing;
-            st.render_duck(hwnd, false);
-            if st.debug_session.is_active() {
-                st.show_debug_bubble(hwnd);
-            }
-        }
-        IDM_SWEAR => {
-            let mut st = state_rc.borrow_mut();
-            let next = st.config.swearing;
-            st.dialogue.swearing = next;
-            st.debug_session.swearing = next;
+            st.apply_temper();
             st.render_duck(hwnd, false);
             if st.debug_session.is_active() {
                 st.show_debug_bubble(hwnd);
@@ -316,8 +375,8 @@ pub(super) unsafe fn apply_command(
                 st.render_duck(hwnd, true);
                 st.drop_to_floor(hwnd);
             } else {
+                // O Modo Debug continua de onde parou quando ele voltar.
                 st.cancel_interaction();
-                st.debug_session.cancel();
                 st.bubble.hide();
                 st.dialogue.clear();
                 st.set_active_timer(hwnd, false);

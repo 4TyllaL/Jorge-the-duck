@@ -14,6 +14,7 @@ pub enum Change {
     Show,
     Trash,
     Swearing,
+    Godfather,
     Topmost,
     Sound,
     Visible,
@@ -32,10 +33,17 @@ impl Change {
                 config.trash_mode = !config.trash_mode;
                 // Palavrões só existem dentro do Modo Trash.
                 config.swearing &= config.trash_mode;
+                config.godfather &= !config.trash_mode;
             }
             Self::Swearing => {
                 config.swearing = !config.swearing;
                 config.trash_mode |= config.swearing;
+                config.godfather &= !config.trash_mode;
+            }
+            Self::Godfather => {
+                config.godfather = !config.godfather;
+                config.trash_mode &= !config.godfather;
+                config.swearing &= config.trash_mode;
             }
             Self::Topmost => config.always_on_top = !config.always_on_top,
             Self::Sound => config.sound_enabled = !config.sound_enabled,
@@ -223,6 +231,22 @@ mod tests {
         // Voltar ao Modo Trash não religa os palavrões sem um novo pedido.
         Change::Trash.apply(&mut config);
         assert!(config.trash_mode && !config.swearing);
+    }
+
+    #[test]
+    fn godfather_and_trash_mode_replace_each_other() {
+        let mut config = Config::default();
+        Change::Swearing.apply(&mut config);
+        Change::Godfather.apply(&mut config);
+        assert!(config.godfather && !config.trash_mode && !config.swearing);
+        Change::Trash.apply(&mut config);
+        assert!(config.trash_mode && !config.godfather);
+        Change::Godfather.apply(&mut config);
+        Change::Swearing.apply(&mut config);
+        assert!(config.trash_mode && config.swearing && !config.godfather);
+        Change::Godfather.apply(&mut config);
+        Change::Godfather.apply(&mut config);
+        assert!(!config.godfather && !config.trash_mode);
     }
 
     #[test]
