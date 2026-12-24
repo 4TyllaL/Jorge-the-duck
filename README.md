@@ -22,11 +22,13 @@ cargo build --release
 
 Depois abra `target\release\jorge-the-duck.exe`. O botão direito no pato mostra todos os ajustes.
 
+**Modo Padrinho:** ligue no painel para ele vestir terno, chapéu e charuto, e falar à altura.
+
 **Mais de uma tela:** use **Monitor** no painel ou **Escolher monitor** no menu da bandeja. [Comportamento e limites](docs/MONITORES.md).
 
 ## Privacidade
 
-Jorge não usa a rede e não lê o que você digita. Guarda as preferências em `%APPDATA%\JorgeTheDuck`; a opção de iniciar com o Windows usa o Registro. O diagnóstico local é opcional e vem desligado: seus limites e como ativá-lo estão em [Segurança](docs/SEGURANCA.md).
+Jorge não usa a rede e não lê o que você digita em outros programas. As respostas que você anotar no Modo Debug ficam só na memória e somem ao encerrá-lo; copiá-las é escolha sua. Guarda as preferências em `%APPDATA%\JorgeTheDuck`; a opção de iniciar com o Windows usa o Registro. O diagnóstico local é opcional e vem desligado: seus limites e como ativá-lo estão em [Segurança](docs/SEGURANCA.md).
 
 <br>
 
@@ -35,7 +37,7 @@ Jorge não usa a rede e não lê o que você digita. Guarda as preferências em 
 
 <br>
 
-**Sem mouse:** selecione o ícone na bandeja (`Win`+`B`, setas) e aperte `Enter`. Abre o menu do Windows com todas as opções e os passos do Modo Debug.
+**Sem mouse:** selecione o ícone na bandeja (`Win`+`B`, setas) e aperte `Enter`. Abre o menu do Windows com todas as opções e os passos do Modo Debug. **Incluir resposta** leva o teclado ao campo de anotação: `Ctrl`+`Enter` avança e `Esc` devolve o foco.
 
 **Remover:** desligue **Iniciar com o Windows**, clique em **Sair** e apague o executável e a pasta `%APPDATA%\JorgeTheDuck`.
 
@@ -50,7 +52,7 @@ Jorge não usa a rede e não lê o que você digita. Guarda as preferências em 
 
 Rust com `windows-sys`, sem Electron e sem motor de jogo. O pato é pixel art escrita à mão no código, e o "quack" é sintetizado na hora.
 
-`cargo test --locked` roda os testes, incluindo o Registro em chaves isoladas. `tools\runtime-check.ps1 -CheckPersistence` exercita 50 ciclos do Modo Debug e a gravação, sem teclado nem mouse; exige o Jorge fechado. `tools\smoke.ps1` testa o app de verdade, mas usa o seu teclado: rode com o PC livre. `python tools\make_readme.py` redesenha as imagens desta página.
+`cargo test --locked` roda os testes, incluindo o Registro em chaves isoladas. `tools\runtime-check.ps1 -CheckPersistence -CheckNotes` exercita 50 ciclos do Modo Debug e a gravação, sem teclado nem mouse; exige o Jorge fechado. `tools\smoke.ps1` testa o app de verdade, mas usa o seu teclado: rode com o PC livre. `python tools\make_readme.py` redesenha as imagens desta página.
 
 [Roadmap](docs/ROADMAP.md) · [Desempenho e validação](docs/PERFORMANCE.md) · [Backlog](docs/BACKLOG.md) · [Gravações](docs/demo)
 

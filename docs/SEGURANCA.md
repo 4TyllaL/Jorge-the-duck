@@ -11,7 +11,7 @@
 
 Da versão antiga (`DuckDebugging`) ele só lê a configuração. A entrada de inicialização antiga é trocada pela nova.
 
-Ele não usa a rede, não lê a área de transferência, não captura teclado e não abre arquivos seus. Consulta a posição do mouse, a janela em primeiro plano (para devolver o foco) e se há algo em tela cheia.
+Ele não usa a rede, não lê a área de transferência, não captura teclado e não abre arquivos seus. As anotações do Modo Debug vêm de um campo de texto comum, ficam só na memória (até 2.000 caracteres por pergunta) e são apagadas ao encerrar. **Copiar como Markdown** escreve na área de transferência; a partir daí valem as regras do Windows, inclusive o histórico e a sincronização, se você os usa. Consulta a posição do mouse, a janela em primeiro plano (para devolver o foco) e se há algo em tela cheia.
 
 ## Regras
 - A gravação de preferências tem um único worker e uma fila limitada. A interface recebe o resultado antes de aplicar a preferência; uma falha mantém o arquivo e a configuração confirmada anteriores.
@@ -36,6 +36,8 @@ Ele não usa a rede, não lê a área de transferência, não captura teclado e 
 - O executável não é assinado.
 
 ## Como verificar
+- `tools\runtime-check.ps1 -CheckNotes`: anotações, confirmação ao descartar e ausência delas em disco. Não aciona a cópia. Abre o painel por um instante.
+- `cargo test isolated_clipboard -- --ignored`: a cópia, numa área de transferência separada da sua.
 - `tools\runtime-check.ps1 -CheckPersistence`: 50 ciclos de Debug, arquivo bloqueado, alterações rápidas e saída com fila pendente, com APPDATA e Registro isolados e sem usar teclado ou mouse. `-Diagnostics` também verifica os timers quando oculto e resume tempos de desenho. Veja [o procedimento](PERFORMANCE.md).
 - `cargo test`: parser, preservação, colisão de temporários, mutex, identificadores e liberação de GDI.
 - `tools\security-check.ps1` (Jorge fechado): segunda instância e comandos inválidos no app de verdade, sem teclado nem mouse.

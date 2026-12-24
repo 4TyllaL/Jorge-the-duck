@@ -2,6 +2,20 @@
 
 ## 1.0.0 (não publicada)
 
+### Modo Debug
+- Cada pergunta tem um campo opcional para a resposta, só em memória. No fim, **Copiar como Markdown** monta um texto pronto para uma issue.
+- O campo só recebe o teclado quando você clica nele ou escolhe **Incluir resposta** no menu. `Ctrl`+`Enter` avança, `Esc` devolve o foco.
+- Encerrar ou sair com respostas não copiadas pede confirmação.
+- Esconder o Jorge não cancela mais o Modo Debug: ele volta na mesma pergunta.
+
+### Modo Padrinho
+- Terno, chapéu, charuto e falas próprias, em todas as poses. Vem desligado e fica no painel e no menu da bandeja.
+- Ligar o Modo Padrinho desliga o Modo Trash, e vice-versa.
+
+### Painel
+- Mudar um ajuste não fecha o painel.
+- **Modo Debug** tem o mesmo destaque de **Falar comigo**; **Monitor** foi para o rodapé.
+
 ### Monitores e escala
 - Escolha do monitor de residência pelo painel ou menu da bandeja, com preferência persistida antes de mover o pato.
 - Recuperação pelas áreas reais dos monitores, cobrindo coordenadas negativas e espaços vazios de arranjos em L.

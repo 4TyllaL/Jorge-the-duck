@@ -106,7 +106,7 @@ Implementação entregue em 23/12/2026, com 115 testes passando, geometria e sel
 - [ ] Permitir importar, selecionar e remover um roteiro, com prévia e validação antes de salvar.
 - [ ] Preservar o roteiro anterior se uma importação falhar; tratar os arquivos como dados, sem executar código.
 - [ ] Reutilizar a navegação entre etapas do Modo Debug.
-- [ ] Manter respostas sem gravação por padrão; qualquer futura exportação exige ação explícita.
+- [x] Manter respostas sem gravação; exportar só por ação explícita (**Copiar como Markdown**, entregue em 24/12/2026).
 
 **Conclusão:** roteiro válido percorre início, retorno e conclusão; arquivo inválido não interrompe o aplicativo; textos longos permanecem legíveis nas escalas suportadas.
 

@@ -2,7 +2,7 @@
 
 ## Escolher onde o Jorge fica
 
-No painel, use **Monitor**, ao lado do Modo Debug. Pelo menu da bandeja, use **Escolher monitor**. O seletor nativo lista as telas conectadas, identifica a principal e marca a preferência salva.
+No painel, use **Monitor**, no rodapé. Pelo menu da bandeja, use **Escolher monitor**. O seletor nativo lista as telas conectadas, identifica a principal e marca a preferência salva.
 
 A escolha é gravada antes de mover o pato. **Voltar ao canto** considera o monitor escolhido. Um arrasto concluído em outra tela também salva essa tela como a nova residência; o arremesso continua limitado às bordas do monitor atual.
 
