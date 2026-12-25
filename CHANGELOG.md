@@ -16,6 +16,11 @@
 - `Ctrl`+`Alt`+`J` abre o Modo Debug de qualquer programa. Vem desligado; ligue no painel ou no menu da bandeja.
 - Se outro programa já usa a combinação, o Jorge avisa e a opção continua desligada.
 
+### Pausa e movimento reduzido
+- **Pausar** no painel ou na bandeja: por 30 minutos, 1 hora ou até você encerrar. Ele cochila parado, sem passeio nem sons, e responde se você chamar. O painel e a dica do ícone mostram até quando.
+- A pausa não é gravada: sair do Jorge a encerra.
+- Com os efeitos de animação do Windows desligados, ele não passeia, não respira e não dá pulinhos. Arrastar e cair continuam.
+
 ### Painel
 - Mudar um ajuste não fecha o painel.
 - **Modo Debug** tem o mesmo destaque de **Falar comigo**; **Monitor** foi para o rodapé.

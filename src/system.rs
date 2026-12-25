@@ -8,12 +8,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO,
     MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUERY_USER_NOTIFICATION_STATE, QUNS_BUSY, QUNS_PRESENTATION_MODE,
     QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
+    GetCursorPos, GetSystemMetrics, SystemParametersInfoW, SM_CXSCREEN, SM_CYSCREEN,
+    SPI_GETCLIENTAREAANIMATION,
 };
 
 #[derive(Debug, Clone)]
@@ -146,6 +148,27 @@ impl Bounds {
             win_h,
         )
     }
+}
+
+/// "Efeitos de animação" do Windows. Sem resposta, vale o padrão: ligados.
+pub fn animations_enabled() -> bool {
+    let mut on: BOOL = 1;
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut on as *mut BOOL).cast(),
+            0,
+        )
+    };
+    read == 0 || on != 0
+}
+
+/// Hora local: (hora, minuto).
+pub fn local_clock() -> (u32, u32) {
+    let mut time = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut time) };
+    (time.wHour.into(), time.wMinute.into())
 }
 
 pub unsafe fn cursor() -> POINT {

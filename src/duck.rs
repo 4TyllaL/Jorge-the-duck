@@ -347,6 +347,15 @@ impl DuckState {
         )
     }
 
+    /// Parado de propósito (pausa ou movimento reduzido): não pisca nem respira.
+    /// `asleep` mostra que está pausado. A irritação continua passando.
+    pub fn tick_still(&mut self, elapsed_secs: f32, asleep: bool) {
+        self.decay_irritation(elapsed_secs);
+        self.blinking = false;
+        self.breathe_up = false;
+        self.idle_act = asleep.then_some((Pose::SleepA, Some(Face::Blink)));
+    }
+
     /// Advance subtle idle blink/breathing and irritation decay.
     /// Returns `(needs_redraw, next_wait_ms)`.
     pub fn tick_idle(&mut self, elapsed_secs: f32) -> (bool, u32) {
@@ -392,6 +401,27 @@ impl DuckState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standing_still_drops_idle_motion_and_shows_sleep_only_when_paused() {
+        let mut d = DuckState {
+            blinking: true,
+            breathe_up: true,
+            irritation: 0.5,
+            ..DuckState::default()
+        };
+        d.tick_still(1.0, false);
+        assert_eq!(d.current_look(false), (Pose::Stand, Face::Normal));
+        d.tick_still(30.0, true);
+        assert_eq!(d.current_look(false), (Pose::SleepA, Face::Blink));
+        assert!(d.irritation < 0.5);
+        // Pausado ele ainda atende: apertado, mostra o aperto.
+        d.begin_press();
+        d.tick_still(1.0, true);
+        assert_ne!(d.current_look(false).0, Pose::SleepA);
+        d.tick_still(1.0, false);
+        assert_eq!(d.idle_act, None);
+    }
 
     fn run(d: &mut DuckState, secs: f32) {
         for _ in 0..(secs / 0.01).round() as u32 {

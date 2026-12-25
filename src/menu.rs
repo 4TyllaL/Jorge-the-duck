@@ -75,6 +75,9 @@ fn entries(m: &Model, debug: Option<&Debug>) -> Vec<Entry> {
     if m.saving {
         out.push(Entry::Note("Salvando preferências...".into()));
     }
+    if let Some(paused) = &m.paused {
+        out.push(Entry::Note(format!("Jorge está {paused}")));
+    }
     if let Some(d) = debug {
         out.push(Entry::Note(d.question.clone()));
         out.push(item(d.next, "&Próximo passo", false));
@@ -100,6 +103,11 @@ fn entries(m: &Model, debug: Option<&Debug>) -> Vec<Entry> {
             .map(|&(id, label, on)| item(id, label, on))
             .collect()
     };
+    if m.paused.is_some() {
+        out.push(item(m.pause.0, "Encerrar pa&usa", false));
+    } else {
+        out.push(Entry::Sub("Pa&usar", pause_entries(&m.pauses)));
+    }
     out.push(Entry::Sub("&Tamanho", group(&m.sizes)));
     out.push(Entry::Sub("&Comportamento", group(&m.modes)));
     out.push(Entry::Separator);
@@ -147,13 +155,21 @@ pub unsafe fn screen_reader_running() -> bool {
 /// Mostra o menu e devolve o comando escolhido. Roda um laço modal: chame sem
 /// nenhum estado emprestado.
 pub unsafe fn show(owner: HWND, model: &Model, debug: Option<&Debug>, at: POINT) -> Option<usize> {
-    let menu = build(&entries(model, debug));
+    track(owner, &entries(model, debug), at, TPM_BOTTOMALIGN)
+}
+
+/// Mostra um menu e devolve o id escolhido.
+unsafe fn track(owner: HWND, entries: &[Entry], at: POINT, align: u32) -> Option<usize> {
+    let menu = build(entries);
+    if menu.is_null() {
+        return None;
+    }
     // Sem isto o menu não recebe o teclado nem fecha ao clicar fora.
     let previous = GetForegroundWindow();
     SetForegroundWindow(owner);
     let id = TrackPopupMenu(
         menu,
-        TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
+        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | align,
         at.x,
         at.y,
         0,
@@ -167,6 +183,22 @@ pub unsafe fn show(owner: HWND, model: &Model, debug: Option<&Debug>, at: POINT)
         SetForegroundWindow(previous);
     }
     (id > 0).then_some(id as usize)
+}
+
+fn pause_entries(pauses: &[(usize, &'static str)]) -> Vec<Entry> {
+    pauses
+        .iter()
+        .map(|&(id, label)| item(id, label, false))
+        .collect()
+}
+
+/// Por quanto tempo pausar; aberto pelo painel.
+pub unsafe fn choose_pause(
+    owner: HWND,
+    pauses: &[(usize, &'static str)],
+    at: POINT,
+) -> Option<usize> {
+    track(owner, &pause_entries(pauses), at, TPM_BOTTOMALIGN)
 }
 
 /// Select against one immutable snapshot, so a display change cannot retarget
@@ -194,27 +226,7 @@ pub unsafe fn choose_monitor(
             checked: selected == Some(monitor.device.as_str()),
         })
         .collect();
-    let menu = build(&entries);
-    if menu.is_null() {
-        return None;
-    }
-    let previous = GetForegroundWindow();
-    SetForegroundWindow(owner);
-    let id = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-        at.x,
-        at.y,
-        0,
-        owner,
-        null(),
-    );
-    PostMessageW(owner, WM_NULL, 0, 0);
-    DestroyMenu(menu);
-    if !previous.is_null() && GetForegroundWindow() == owner {
-        SetForegroundWindow(previous);
-    }
-    (id as usize)
+    track(owner, &entries, at, 0)?
         .checked_sub(1)
         .filter(|&index| index < monitors.len())
 }
@@ -228,6 +240,13 @@ mod tests {
             talk: 1,
             debug: (2, "Cancelar Debug"),
             monitor: 40,
+            pause: (50, "Pausar"),
+            pauses: [
+                (51, "Por &30 minutos"),
+                (52, "Por &1 hora"),
+                (53, "&Até eu encerrar"),
+            ],
+            paused: None,
             sizes: [
                 (3, "Pequeno", false),
                 (4, "Médio", true),
@@ -295,5 +314,15 @@ mod tests {
         let with_debug = entries(&model(), Some(&debug));
         check_level(&with_debug);
         assert_eq!(with_debug[0], Entry::Note("1/5: E aí?".into()));
+        let paused = Model {
+            paused: Some("pausado até 15:30".into()),
+            ..model()
+        };
+        let paused = entries(&paused, Some(&debug));
+        check_level(&paused);
+        assert_eq!(
+            paused[0],
+            Entry::Note("Jorge está pausado até 15:30".into())
+        );
     }
 }

@@ -72,6 +72,13 @@ impl Tray {
         self.ensure(tip);
     }
 
+    /// Troca a dica do ícone que já está na bandeja.
+    pub unsafe fn set_tip(&self, tip: &str) {
+        if self.registration.done {
+            Shell_NotifyIconW(NIM_MODIFY, &self.data(NIF_TIP | NIF_SHOWTIP, tip));
+        }
+    }
+
     unsafe fn show(&self, tip: &str) -> bool {
         let mut nid = self.data(NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP, tip);
         nid.uCallbackMessage = WM_TRAY;

@@ -17,6 +17,7 @@ mod input;
 mod instance;
 mod menu;
 mod note;
+mod pause;
 mod persistence;
 mod physics;
 mod roam;

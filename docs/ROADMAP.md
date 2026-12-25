@@ -91,10 +91,10 @@ Implementação entregue em 23/12/2026, com 115 testes passando, geometria e sel
 
 ## Fase 4 — Controle de interrupções
 
-- [ ] Adicionar pausa por duração e retomada manual pela bandeja.
-- [ ] Adicionar modo discreto que suprima falas espontâneas e sons, com indicação do estado.
-- [ ] Adicionar movimento reduzido, separando animações decorativas das ações necessárias à interação.
-- [ ] Definir precedência entre pausa, tela cheia, visibilidade, som e movimento reduzido.
+- [x] Adicionar pausa por duração e retomada manual pela bandeja.
+- [x] Adicionar modo discreto que suprima falas espontâneas e sons, com indicação do estado.
+- [x] Adicionar movimento reduzido, separando animações decorativas das ações necessárias à interação.
+- [x] Definir precedência entre pausa, tela cheia, visibilidade, som e movimento reduzido. Oculto e tela cheia vencem; a pausa cala o som mesmo ligado; o que o usuário pede sempre funciona.
 - [ ] Respeitar essas preferências em todas as funcionalidades futuras.
 
 **Conclusão:** pausa e retomada funcionam também após suspensão do Windows; nenhuma fala ou som espontâneo atravessa os modos que os suprimem.

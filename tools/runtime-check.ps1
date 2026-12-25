@@ -344,8 +344,37 @@ try {
         Wait-For { [IO.File]::ReadAllText($cfg) -match 'hotkey=false' } 'o atalho não desligou'
         Wait-For { [RuntimeNative]::HotkeyFree() } 'a combinação não foi devolvida'
         Write-Output 'PASS atalho: desligado por padrão, registra, abre o Debug e devolve a combinação'
+
+        $before = [IO.File]::ReadAllText($cfg)
+        Send-Command 1025
+        Wait-For { [RuntimeNative]::FindForProcess('#32768',[uint32]$script:process.Id) -ne [IntPtr]::Zero } 'as durações da pausa não abriram'
+        $choices = @([Uia]::Find([RuntimeNative]::FindForProcess('#32768',[uint32]$script:process.Id),4))
+        ($choices | Where-Object { $_.Name -eq 'Por 30 minutos' } | Select-Object -First 1).Invoke()
+        function Open-Panel {
+            [RuntimeNative]::PostMessageW($script:duck, 0x205, [UIntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+            Wait-For { [RuntimeNative]::IsWindowVisible([RuntimeNative]::Find('JorgeTheDuckPanel', [IntPtr]::Zero)) } 'painel não abriu'
+            $script:panel = [RuntimeNative]::Find('JorgeTheDuckPanel', [IntPtr]::Zero)
+        }
+        function Panel-Has([string]$Name) { [bool](@([Uia]::Find($script:panel, 2)) | Where-Object { $_.Name -eq $Name }) }
+        Start-Sleep -Milliseconds 200
+        Open-Panel
+        Wait-For { Panel-Has 'Encerrar pausa' } 'o painel não mostra a pausa'
+        # Encerrar atualiza o painel aberto.
+        Send-Command 1029
+        Wait-For { Panel-Has 'Pausar' } 'a pausa não encerrou'
+        [RuntimeNative]::PostMessageW($script:panel, 0x100, [UIntPtr]::new([uint64]0x1B), [IntPtr]::Zero) | Out-Null
+        Send-Command 1028
+        Send-Command 1001
+        Wait-For { Bubble-Text } 'pausado, ele deveria responder quando chamado'
+        Send-Command 1029
+        if ([IO.File]::ReadAllText($cfg) -ne $before) { throw 'a pausa não deveria ser gravada' }
+        Write-Output 'PASS pausa: duração, painel, resposta ao chamado e nada gravado'
     }
     if (-not $GeometryOnly) {
+    # A última fala pode ficar na tela mais que os 5 s do Wait-For.
+    $quiet = [Diagnostics.Stopwatch]::StartNew()
+    while ((Bubble-Text) -and $quiet.Elapsed.TotalSeconds -lt 12) { Start-Sleep -Milliseconds 100 }
+    if (Bubble-Text) { throw 'a última fala não terminou' }
     Start-Sleep -Milliseconds 2500
     $measurements += Measure-Scenario 'idle-statue'
     Send-Command 1001
@@ -358,6 +387,10 @@ try {
     Wait-For { [RuntimeNative]::IsWindowVisible($script:duck) } 'não mostrou'
     Send-Command 1014
     $measurements += Measure-Scenario 'explorer'
+    Send-Command 1028
+    $measurements += Measure-Scenario 'paused'
+    if ($Diagnostics -and $measurements[-1].animationTimerEvents -ne 0) { throw 'pausado, continuou processando timers de animação' }
+    Send-Command 1029
     if ($Diagnostics -and ($measurements | Where-Object { $_.scenario -eq 'hidden' }).animationTimerEvents -ne 0) { throw 'aplicativo oculto continuou processando timers de animação' }
     }
     if ($CheckPersistence) {

@@ -26,6 +26,8 @@ Depois abra `target\release\jorge-the-duck.exe`. O botão direito no pato mostra
 
 **Atalho:** ligue **Atalho Ctrl+Alt+J** no painel para abrir o Modo Debug de qualquer programa. Vem desligado.
 
+**Pausar:** 30 minutos, 1 hora ou até você encerrar, pelo painel ou pela bandeja. Sem passeio e sem sons. Se os efeitos de animação do Windows estiverem desligados, ele também fica parado.
+
 **Mais de uma tela:** use **Monitor** no painel ou **Escolher monitor** no menu da bandeja. [Comportamento e limites](docs/MONITORES.md).
 
 ## Privacidade

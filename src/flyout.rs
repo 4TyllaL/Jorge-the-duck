@@ -81,6 +81,12 @@ pub struct Model {
     /// (id, rótulo) da ação do Modo Debug.
     pub debug: (usize, &'static str),
     pub monitor: usize,
+    /// Pausar ou encerrar a pausa.
+    pub pause: (usize, &'static str),
+    /// (id, rótulo) das durações, para o menu nativo.
+    pub pauses: [(usize, &'static str); 3],
+    /// "pausado até 15:30", enquanto durar.
+    pub paused: Option<String>,
     /// (id, rótulo, escolhido) de Pequeno, Médio e Grande.
     pub sizes: [(usize, &'static str, bool); 3],
     /// (id, rótulo, escolhido) do comportamento.
@@ -144,7 +150,8 @@ pub fn layout(m: &Model) -> (Vec<Item>, i32) {
     for (id, label, rect) in [
         (m.monitor, "Monitor", (left, y, half, ROW_H)),
         (m.reset, "Voltar ao canto", (left + half, y, half, ROW_H)),
-        (m.quit, "Sair", (left, y + ROW_H, inner, ROW_H)),
+        (m.pause.0, m.pause.1, (left, y + ROW_H, half, ROW_H)),
+        (m.quit, "Sair", (left + half, y + ROW_H, half, ROW_H)),
     ] {
         items.push(Item {
             id,
@@ -200,6 +207,7 @@ struct Panel {
     items: Vec<Item>,
     trash: bool,
     godfather: bool,
+    paused: Option<String>,
     saving: bool,
     hover: Option<usize>,
     focus: Option<usize>,
@@ -295,8 +303,11 @@ impl Panel {
 
         let title = self.scaled((88, 18, WIDTH - 96, 22));
         self.text("Jorge the Duck", title, 16, true, INK, false);
+        let paused = self.paused.clone();
         let mood = if self.saving {
             "salvando ajustes..."
+        } else if let Some(paused) = &paused {
+            paused
         } else if self.trash {
             "modo trash. se vira."
         } else if self.godfather {
@@ -415,6 +426,7 @@ pub unsafe fn refresh(model: &Model) {
         p.items = items;
         p.trash = model.trash;
         p.godfather = model.godfather;
+        p.paused = model.paused.clone();
         p.saving = model.saving;
         p.draw(hwnd, None);
     }
@@ -470,6 +482,7 @@ pub unsafe fn open(owner: HWND, model: Model, at: POINT, bounds: Bounds) {
         items,
         trash: model.trash,
         godfather: model.godfather,
+        paused: model.paused.clone(),
         saving: model.saving,
         hover: None,
         focus: None,
@@ -693,6 +706,9 @@ mod tests {
             talk: 1,
             debug: (15, "Cancelar Debug"),
             monitor: 40,
+            pause: (50, "Encerrar pausa"),
+            pauses: [(51, "a"), (52, "b"), (53, "c")],
+            paused: None,
             sizes: [
                 (2, "Pequeno", false),
                 (3, "Médio", true),
@@ -770,6 +786,7 @@ mod tests {
                 items,
                 trash: false,
                 godfather: false,
+                paused: None,
                 saving: false,
                 hover: None,
                 focus: Some(2),
@@ -858,6 +875,7 @@ mod tests {
                 "Cancelar Debug",
                 "Monitor",
                 "Voltar ao canto",
+                "Encerrar pausa",
                 "Sair"
             ]
         );
@@ -876,6 +894,9 @@ mod tests {
             talk: 1,
             debug: (15, "Modo Debug"),
             monitor: 40,
+            pause: (50, "Encerrar pausa"),
+            pauses: [(51, "a"), (52, "b"), (53, "c")],
+            paused: None,
             sizes: [
                 (2, "Pequeno", false),
                 (3, "Médio", true),
@@ -909,6 +930,9 @@ mod tests {
             talk: 1,
             debug: (15, "Modo Debug"),
             monitor: 40,
+            pause: (50, "Encerrar pausa"),
+            pauses: [(51, "a"), (52, "b"), (53, "c")],
+            paused: None,
             sizes: [
                 (2, "Pequeno", false),
                 (3, "Médio", true),
@@ -923,7 +947,7 @@ mod tests {
             saving: false,
         };
         let (items, height) = layout(&model);
-        assert_eq!(items.len(), 16);
+        assert_eq!(items.len(), 17);
         for (i, a) in items.iter().enumerate() {
             let (x, y, w, h) = a.rect;
             assert!(

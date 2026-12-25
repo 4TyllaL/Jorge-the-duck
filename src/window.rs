@@ -47,6 +47,7 @@ use crate::hotkey::{self, Hotkey};
 use crate::input::{InputState, MoveAction, PointerMode, ReleaseAction, BASE_DRAG_THRESHOLD_PX};
 use crate::instance::{self, Instance};
 use crate::menu;
+use crate::pause::Pause;
 use crate::persistence::{Change, Persistence, Request};
 use crate::physics::{DuckPhysics, StepCtx};
 use crate::roam::{self, Roam};
@@ -101,9 +102,10 @@ fn window_size_for_scale(pixel_scale: usize) -> (i32, i32) {
     )
 }
 
-fn background_timers(config: &Config, hidden_for_fullscreen: bool) -> (bool, bool) {
-    let visible = config.visible && !hidden_for_fullscreen;
-    (visible, visible && config.behavior != Behavior::Statue)
+/// Timers de (respirar e piscar, passear). `still`: pausado ou movimento reduzido.
+fn background_timers(config: &Config, hidden_for_fullscreen: bool, still: bool) -> (bool, bool) {
+    let moving = config.visible && !hidden_for_fullscreen && !still;
+    (moving, moving && config.behavior != Behavior::Statue)
 }
 
 struct AppState {
@@ -140,6 +142,9 @@ struct AppState {
     /// O botão direito foi apertado no ícone da bandeja (e não uma tecla).
     tray_right_click: bool,
     hotkey: Hotkey,
+    pause: Pause,
+    /// O Windows está com os efeitos de animação desligados.
+    reduced_motion: bool,
     /// A pergunta sobre descartar as anotações está na tela.
     asking_discard: bool,
 }
@@ -341,10 +346,57 @@ impl AppState {
     }
 
     /// Hidden ducks do not animate; Statue needs no autonomous behavior timer.
+    /// Não faz nada sozinho: pausado, ou o Windows está com as animações desligadas.
+    fn keeps_still(&self) -> bool {
+        self.pause.is_active() || self.reduced_motion
+    }
+
+    fn sound_on(&self) -> bool {
+        self.config.sound_enabled && !self.pause.is_active()
+    }
+
+    fn tray_tip(&self) -> String {
+        match self.pause.label() {
+            Some(label) => format!("{TRAY_TIP} — {label}"),
+            None => TRAY_TIP.into(),
+        }
+    }
+
+    /// A pausa ou o movimento reduzido mudou: vale já, sem esperar um timer.
+    unsafe fn stillness_changed(&mut self, hwnd: HWND) {
+        self.roam.interrupt();
+        self.duck.idle_act = None;
+        self.sync_background_timers(hwnd);
+        self.stay_still(hwnd, 0.0);
+        self.render_duck(hwnd, false);
+        self.tray.set_tip(&self.tray_tip());
+    }
+
+    /// Chamado de segundo em segundo no lugar dos timers de repouso e passeio.
+    unsafe fn stay_still(&mut self, hwnd: HWND, elapsed_secs: f32) {
+        if self.keeps_still() && self.config.visible && !self.hidden_for_fullscreen {
+            self.duck.tick_still(elapsed_secs, self.pause.is_active());
+            if !self.active_timer_running {
+                self.render_duck(hwnd, false);
+            }
+        }
+    }
+
+    /// Pulinho de resposta; com movimento reduzido, só volta ao chão.
+    fn hop(&mut self) {
+        if self.reduced_motion {
+            self.physics.release(0.0, 0.0);
+        } else {
+            self.physics.hop(self.pixel_scale as f32);
+        }
+        self.duck.start_fall();
+    }
+
     unsafe fn sync_background_timers(&mut self, hwnd: HWND) {
-        let (visible, roam) = background_timers(&self.config, self.hidden_for_fullscreen);
-        if visible != self.idle_timer_running {
-            if visible {
+        let (idle, roam) =
+            background_timers(&self.config, self.hidden_for_fullscreen, self.keeps_still());
+        if idle != self.idle_timer_running {
+            if idle {
                 self.last_idle_tick = Instant::now();
                 self.idle_timer_running = SetTimer(hwnd, TIMER_IDLE_ID, 1200, None) != 0;
             } else {
@@ -361,7 +413,7 @@ impl AppState {
                 self.roam_timer_running = false;
             }
         }
-        if !visible {
+        if !self.config.visible || self.hidden_for_fullscreen {
             self.set_active_timer(hwnd, false);
         }
     }
@@ -723,6 +775,8 @@ pub fn run() {
             return_after_fall: false,
             tray_right_click: false,
             hotkey: Hotkey::default(),
+            pause: Pause::default(),
+            reduced_motion: !system::animations_enabled(),
             asking_discard: false,
         }));
 
@@ -852,7 +906,9 @@ unsafe extern "system" fn wnd_proc(
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         };
         if taskbar_msg != 0 && msg == taskbar_msg {
-            state_rc.borrow_mut().tray.restore(TRAY_TIP);
+            let mut st = state_rc.borrow_mut();
+            let tip = st.tray_tip();
+            st.tray.restore(&tip);
             return 0;
         }
 
@@ -951,17 +1007,13 @@ unsafe extern "system" fn wnd_proc(
                             if st.debug_session.is_active() {
                                 // Physical tap must never advance or cancel Debugging Mode.
                                 st.duck.holding = false;
-                                let k = st.pixel_scale as f32;
-                                st.physics.hop(k);
-                                st.duck.start_fall();
+                                st.hop();
                                 st.render_duck(hwnd, false);
                                 st.set_active_timer(hwnd, true);
                             } else {
                                 let trash = st.config.trash_mode;
                                 st.duck.release_press(false, trash);
-                                let k = st.pixel_scale as f32;
-                                st.physics.hop(k);
-                                st.duck.start_fall();
+                                st.hop();
                                 let tier = st.duck.irritation_tier();
                                 let line = st.dialogue.next_talk(trash, tier);
                                 st.render_duck(hwnd, false);
@@ -975,7 +1027,7 @@ unsafe extern "system" fn wnd_proc(
                             // Se foi apertado no ar, termina de cair.
                             st.physics.release(0.0, 0.0);
                             st.duck.start_fall();
-                            if hold_secs >= 1.2 && st.config.behavior != Behavior::Statue {
+                            if hold_secs >= 1.2 && st.roam_timer_running {
                                 let mut rc: RECT = std::mem::zeroed();
                                 GetWindowRect(hwnd, &mut rc);
                                 let bounds = system::bounds_at(cursor);
@@ -987,7 +1039,7 @@ unsafe extern "system" fn wnd_proc(
                                     k,
                                 );
                             }
-                            play_sound = st.config.sound_enabled;
+                            play_sound = st.sound_on();
                             if st.debug_session.is_active() {
                                 st.render_duck(hwnd, false);
                                 st.show_debug_bubble(hwnd);
@@ -1003,7 +1055,9 @@ unsafe extern "system" fn wnd_proc(
                             st.physics.set_position(x as f32, y as f32);
                             st.physics.release(vx, vy);
                             let k = st.pixel_scale as f32 / 4.0;
+                            // Sem passeio ele não teria como voltar: fica onde caiu.
                             let thrown = st.config.behavior == Behavior::Walker
+                                && st.roam_timer_running
                                 && (vx * vx + vy * vy).sqrt() > 900.0 * k
                                 && (x as f32 - st.roam.home()).abs() > 200.0 * k;
                             st.return_after_fall = thrown;
@@ -1095,8 +1149,19 @@ unsafe extern "system" fn wnd_proc(
                     SetTimer(hwnd, TIMER_ROAM_ID, next, None);
                 } else if wparam == TIMER_FULLSCREEN_ID {
                     let mut st = state_rc.borrow_mut();
-                    st.tray.ensure(TRAY_TIP);
+                    let tip = st.tray_tip();
+                    st.tray.ensure(&tip);
                     st.follow_fullscreen(hwnd);
+                    let ended = st.pause.expire(Instant::now());
+                    if ended {
+                        st.stillness_changed(hwnd);
+                    } else {
+                        st.stay_still(hwnd, 1.0);
+                    }
+                    drop(st);
+                    if ended {
+                        refresh_panel(&state_rc);
+                    }
                 } else if wparam == TIMER_ACTIVE_ID {
                     if !state_rc.borrow().active_timer_running {
                         return 0;
@@ -1150,7 +1215,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                         if let Some(impact) = phys.impact {
                             st.duck.land(impact, phys.settled);
-                            if impact > 0.35 && st.config.sound_enabled {
+                            if impact > 0.35 && st.sound_on() {
                                 play_bounce_sound = true;
                             }
                         }
@@ -1308,6 +1373,12 @@ unsafe extern "system" fn wnd_proc(
                 if setting_change_action(wparam, SPI_SETWORKAREA) == SettingChange::WorkArea {
                     state_rc.borrow_mut().resettle(hwnd);
                 }
+                let reduced = !system::animations_enabled();
+                let mut st = state_rc.borrow_mut();
+                if reduced != st.reduced_motion {
+                    st.reduced_motion = reduced;
+                    st.stillness_changed(hwnd);
+                }
                 return 0;
             }
             WM_DESTROY => {
@@ -1347,13 +1418,14 @@ mod command_tests {
                 behavior,
                 ..Config::default()
             };
-            assert_eq!(background_timers(&config, true), (false, false));
+            assert_eq!(background_timers(&config, true, false), (false, false));
             assert_eq!(
-                background_timers(&config, false),
+                background_timers(&config, false, false),
                 (true, behavior != Behavior::Statue)
             );
+            assert_eq!(background_timers(&config, false, true), (false, false));
             config.visible = false;
-            assert_eq!(background_timers(&config, false), (false, false));
+            assert_eq!(background_timers(&config, false, false), (false, false));
         }
     }
 
@@ -1367,7 +1439,8 @@ mod command_tests {
         assert_eq!(command_id(IDM_DEBUG_COPY, 0), Some(IDM_DEBUG_COPY));
         assert_eq!(command_id(IDM_GODFATHER, 0), Some(IDM_GODFATHER));
         assert_eq!(command_id(IDM_HOTKEY, 0), Some(IDM_HOTKEY));
-        assert_eq!(command_id(IDM_HOTKEY + 1, 0), None);
+        assert_eq!(command_id(IDM_PAUSE_END, 0), Some(IDM_PAUSE_END));
+        assert_eq!(command_id(IDM_PAUSE_END + 1, 0), None);
         // Bits extras não podem ser descartados e virar "Sair".
         assert_eq!(command_id(0x1_0000 | IDM_QUIT, 0), None);
         assert_eq!(command_id(IDM_QUIT, 0x1234), None);

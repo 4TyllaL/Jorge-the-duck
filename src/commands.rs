@@ -25,11 +25,23 @@ pub(super) const IDM_DEBUG_NOTE: usize = 1021;
 pub(super) const IDM_DEBUG_COPY: usize = 1022;
 pub(super) const IDM_GODFATHER: usize = 1023;
 pub(super) const IDM_HOTKEY: usize = 1024;
+/// Abre a escolha da duração.
+pub(super) const IDM_PAUSE: usize = 1025;
+pub(super) const IDM_PAUSE_30: usize = 1026;
+pub(super) const IDM_PAUSE_60: usize = 1027;
+pub(super) const IDM_PAUSE_OPEN: usize = 1028;
+pub(super) const IDM_PAUSE_END: usize = 1029;
+const PAUSES: [(usize, &str); 3] = [
+    (IDM_PAUSE_30, "Por &30 minutos"),
+    (IDM_PAUSE_60, "Por &1 hora"),
+    (IDM_PAUSE_OPEN, "&Até eu encerrar"),
+];
 
 pub(super) fn panel_model(
     config: &Config,
     debug_active: bool,
     hotkey: bool,
+    paused: Option<&str>,
     saving: bool,
 ) -> flyout::Model {
     let size = |id, size: Size, label| (id, label, config.size == size);
@@ -42,6 +54,13 @@ pub(super) fn panel_model(
         talk: IDM_TALK,
         debug,
         monitor: IDM_MONITOR,
+        pause: if paused.is_some() {
+            (IDM_PAUSE_END, "Encerrar pausa")
+        } else {
+            (IDM_PAUSE, "Pausar")
+        },
+        pauses: PAUSES,
+        paused: paused.map(str::to_string),
         sizes: [
             size(IDM_SIZE_SMALL, Size::Small, "Pequeno"),
             size(IDM_SIZE_MEDIUM, Size::Medium, "Médio"),
@@ -101,6 +120,7 @@ pub(super) unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>,
                 &st.config,
                 session.is_active(),
                 st.hotkey.is_active(),
+                st.pause.label(),
                 st.persistence.pending(),
             ),
             debug,
@@ -119,7 +139,7 @@ pub(super) unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>,
 /// O comando de um `WM_COMMAND` recebido pela janela. Qualquer programa do
 /// usuário pode mandar mensagens: só passa exatamente o que o painel envia.
 pub(super) fn command_id(wparam: usize, lparam: isize) -> Option<usize> {
-    (lparam == 0 && (IDM_TALK..=IDM_HOTKEY).contains(&wparam)).then_some(wparam)
+    (lparam == 0 && (IDM_TALK..=IDM_PAUSE_END).contains(&wparam)).then_some(wparam)
 }
 
 /// Leva ao painel aberto o que acabou de mudar.
@@ -133,6 +153,7 @@ pub(super) unsafe fn refresh_panel(state_rc: &Rc<RefCell<AppState>>) {
             &st.config,
             st.debug_session.is_active(),
             st.hotkey.is_active(),
+            st.pause.label(),
             st.persistence.pending(),
         )
     };
@@ -195,6 +216,13 @@ pub(super) unsafe fn handle_command(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>
             if let Err(error) = result {
                 win::warn_user(hwnd, &error);
             }
+        }
+        return;
+    }
+    if id == IDM_PAUSE {
+        // Laço modal: sem nenhum estado emprestado.
+        if let Some(choice) = menu::choose_pause(hwnd, &PAUSES, system::cursor()) {
+            handle_command(hwnd, state_rc, choice);
         }
         return;
     }
@@ -306,9 +334,7 @@ pub(super) unsafe fn apply_command(
             let tier = st.duck.irritation_tier();
             let line = st.dialogue.next_talk(trash, tier);
             // Pulinho ao falar.
-            let k = st.pixel_scale as f32;
-            st.physics.hop(k);
-            st.duck.start_fall();
+            st.hop();
             st.render_duck(hwnd, false);
             st.show_bubble(hwnd, line);
             st.set_active_timer(hwnd, true);
@@ -396,6 +422,22 @@ pub(super) unsafe fn apply_command(
             st.bubble.set_topmost(next);
         }
         IDM_SOUND | IDM_HOTKEY => {}
+        IDM_PAUSE_30 | IDM_PAUSE_60 | IDM_PAUSE_OPEN => {
+            let length = match id {
+                IDM_PAUSE_30 => Some(Duration::from_secs(30 * 60)),
+                IDM_PAUSE_60 => Some(Duration::from_secs(60 * 60)),
+                _ => None,
+            };
+            let mut st = state_rc.borrow_mut();
+            st.pause
+                .start(length, Instant::now(), system::local_clock());
+            st.stillness_changed(hwnd);
+        }
+        IDM_PAUSE_END => {
+            let mut st = state_rc.borrow_mut();
+            st.pause.end();
+            st.stillness_changed(hwnd);
+        }
         IDM_VISIBLE => {
             let mut st = state_rc.borrow_mut();
             let next = st.config.visible;
