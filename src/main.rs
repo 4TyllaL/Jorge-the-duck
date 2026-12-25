@@ -12,6 +12,7 @@ mod dialogue;
 mod duck;
 mod flyout;
 mod gfx;
+mod hotkey;
 mod input;
 mod instance;
 mod menu;

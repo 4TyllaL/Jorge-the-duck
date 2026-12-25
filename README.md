@@ -24,6 +24,8 @@ Depois abra `target\release\jorge-the-duck.exe`. O botão direito no pato mostra
 
 **Modo Padrinho:** ligue no painel para ele vestir terno, chapéu e charuto, e falar à altura.
 
+**Atalho:** ligue **Atalho Ctrl+Alt+J** no painel para abrir o Modo Debug de qualquer programa. Vem desligado.
+
 **Mais de uma tela:** use **Monitor** no painel ou **Escolher monitor** no menu da bandeja. [Comportamento e limites](docs/MONITORES.md).
 
 ## Privacidade

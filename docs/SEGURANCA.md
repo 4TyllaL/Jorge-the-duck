@@ -35,6 +35,8 @@ Ele não usa a rede, não lê a área de transferência, não captura teclado e 
 - Uma versão antiga que leia um arquivo com chaves de uma futura vai recusá-lo (e guardar a cópia).
 - O executável não é assinado.
 
+O atalho opcional `Ctrl`+`Alt`+`J` é registrado no Windows (`RegisterHotKey`), que avisa o Jorge só dessa combinação. Desligado, nada é registrado.
+
 ## Como verificar
 - `tools\runtime-check.ps1 -CheckNotes`: anotações, confirmação ao descartar e ausência delas em disco. Não aciona a cópia. Abre o painel por um instante.
 - `cargo test isolated_clipboard -- --ignored`: a cópia, numa área de transferência separada da sua.

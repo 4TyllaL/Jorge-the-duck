@@ -79,6 +79,10 @@ public static class RuntimeNative {
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, UIntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint modifiers, uint key);
+  [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+  /// Ctrl+Alt+J está livre? Pega e devolve na hora.
+  public static bool HotkeyFree() { return RegisterHotKey(IntPtr.Zero, 77, 3, 0x4A) && UnregisterHotKey(IntPtr.Zero, 77); }
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr SendText(IntPtr h, uint m, IntPtr w, string l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr ReadText(IntPtr h, uint m, IntPtr w, System.Text.StringBuilder l);
@@ -324,6 +328,22 @@ try {
         Send-Command 1002
         Wait-For { [IO.File]::ReadAllText($cfg) -match 'trash_mode=false' } 'o Modo Trash não desligou'
         Write-Output 'PASS padrinho: gravado, fala e dá lugar ao Modo Trash'
+
+        if (-not [RuntimeNative]::HotkeyFree()) { throw 'Ctrl+Alt+J já está em uso neste PC: não dá para testar o atalho' }
+        [RuntimeNative]::PostMessageW($script:duck, 0x312, [UIntPtr]::new([uint64]1), [IntPtr]::Zero) | Out-Null
+        Start-Sleep -Milliseconds 300
+        if ((Bubble-Text) -match 'explica esse problema') { throw 'o atalho funcionou desligado' }
+        Send-Command 1024
+        Wait-For { [IO.File]::ReadAllText($cfg) -match 'hotkey=true' } 'o atalho não foi gravado'
+        if ([RuntimeNative]::HotkeyFree()) { throw 'o atalho não foi registrado no Windows' }
+        # A mensagem que o Windows manda quando a combinação é apertada.
+        [RuntimeNative]::PostMessageW($script:duck, 0x312, [UIntPtr]::new([uint64]1), [IntPtr]::Zero) | Out-Null
+        Wait-For { (Bubble-Text) -match 'explica esse problema' } 'o atalho não abriu o Modo Debug'
+        Send-Command 1018
+        Send-Command 1024
+        Wait-For { [IO.File]::ReadAllText($cfg) -match 'hotkey=false' } 'o atalho não desligou'
+        Wait-For { [RuntimeNative]::HotkeyFree() } 'a combinação não foi devolvida'
+        Write-Output 'PASS atalho: desligado por padrão, registra, abre o Debug e devolve a combinação'
     }
     if (-not $GeometryOnly) {
     Start-Sleep -Milliseconds 2500

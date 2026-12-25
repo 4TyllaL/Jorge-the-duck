@@ -45,6 +45,7 @@ fn mnemonic(label: &str) -> String {
         "Cancelar Debug" => "Cancelar &Debug",
         "Modo Trash" => "Modo Tras&h",
         "Palavrões" => "Pala&vrões",
+        crate::hotkey::LABEL => "Atalho Ctrl+Alt+&J",
         "Modo Padrinho" => "Modo Padr&inho",
         "Sempre no topo" => "Sempre &no topo",
         "Som" => "&Som",
@@ -244,6 +245,7 @@ mod tests {
                 "Sempre no topo",
                 "Som",
                 "Mostrar Jorge",
+                crate::hotkey::LABEL,
                 "Iniciar com o Windows",
             ]
             .into_iter()

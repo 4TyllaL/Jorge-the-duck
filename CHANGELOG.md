@@ -12,6 +12,10 @@
 - Terno, chapéu, charuto e falas próprias, em todas as poses. Vem desligado e fica no painel e no menu da bandeja.
 - Ligar o Modo Padrinho desliga o Modo Trash, e vice-versa.
 
+### Atalho global
+- `Ctrl`+`Alt`+`J` abre o Modo Debug de qualquer programa. Vem desligado; ligue no painel ou no menu da bandeja.
+- Se outro programa já usa a combinação, o Jorge avisa e a opção continua desligada.
+
 ### Painel
 - Mudar um ajuste não fecha o painel.
 - **Modo Debug** tem o mesmo destaque de **Falar comigo**; **Monitor** foi para o rodapé.

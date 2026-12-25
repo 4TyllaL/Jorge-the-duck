@@ -26,9 +26,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_VREDRAW, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, MSG, SPI_SETWORKAREA,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
     SW_SHOWNOACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_VISIBLE,
 };
 
 use crate::audio;
@@ -42,6 +43,7 @@ use crate::dialogue::DialogueState;
 use crate::duck::{DuckMood, DuckState};
 use crate::flyout;
 use crate::gfx::Canvas;
+use crate::hotkey::{self, Hotkey};
 use crate::input::{InputState, MoveAction, PointerMode, ReleaseAction, BASE_DRAG_THRESHOLD_PX};
 use crate::instance::{self, Instance};
 use crate::menu;
@@ -137,6 +139,7 @@ struct AppState {
     return_after_fall: bool,
     /// O botão direito foi apertado no ícone da bandeja (e não uma tecla).
     tray_right_click: bool,
+    hotkey: Hotkey,
     /// A pergunta sobre descartar as anotações está na tela.
     asking_discard: bool,
 }
@@ -168,6 +171,15 @@ impl AppState {
             self.canvas = Canvas::new(w, h);
             self.pixel_scale = scale;
             self.last_render = None;
+        }
+    }
+
+    /// Deixa o atalho como está gravado. Ao abrir, se a combinação já tiver dono,
+    /// o painel mostra desligado e a preferência fica para a próxima vez.
+    unsafe fn sync_hotkey(&mut self, hwnd: HWND) {
+        let wanted = self.config.hotkey;
+        if !self.hotkey.set(hwnd, wanted) {
+            crate::diagnostics::event("hotkey_refused", wanted as i64, 0);
         }
     }
 
@@ -710,12 +722,14 @@ pub fn run() {
             save_on_settle: save_initial_position,
             return_after_fall: false,
             tray_right_click: false,
+            hotkey: Hotkey::default(),
             asking_discard: false,
         }));
 
         {
             let mut st = state.borrow_mut();
             st.apply_temper();
+            st.sync_hotkey(hwnd);
         }
         win::set_window_state(hwnd, Rc::clone(&state));
         if SetTimer(hwnd, TIMER_FULLSCREEN_ID, 1000, None) == 0 {
@@ -761,6 +775,8 @@ pub fn run() {
 unsafe fn poll_save(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>) {
     let completion = state_rc.borrow_mut().persistence.poll();
     let mut warning = None;
+    // Outra gravação na fila pode ainda ser a do atalho.
+    let finished = !matches!(completion, Ok(None)) && !state_rc.borrow().persistence.pending();
     match completion {
         Ok(Some(done)) => match done.result {
             Ok(config) => {
@@ -787,6 +803,11 @@ unsafe fn poll_save(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>) {
             warning = Some(error);
         }
         Ok(None) => {}
+    }
+    if finished {
+        // Também desfaz o registro quando a gravação falha.
+        state_rc.borrow_mut().sync_hotkey(hwnd);
+        refresh_panel(state_rc);
     }
     let close = {
         let mut st = state_rc.borrow_mut();
@@ -1050,6 +1071,12 @@ unsafe extern "system" fn wnd_proc(
                 }
                 return 0;
             }
+            WM_HOTKEY => {
+                if wparam == hotkey::ID as usize && state_rc.borrow().hotkey.is_active() {
+                    handle_command(hwnd, &state_rc, IDM_DEBUG_START);
+                }
+                return 0;
+            }
             WM_COMMAND => {
                 if let Some(id) = command_id(wparam, lparam) {
                     handle_command(hwnd, &state_rc, id);
@@ -1293,6 +1320,7 @@ unsafe extern "system" fn wnd_proc(
                 KillTimer(hwnd, TIMER_FULLSCREEN_ID);
                 KillTimer(hwnd, TIMER_SAVE_ID);
                 st.bubble.hide();
+                st.hotkey.set(hwnd, false);
                 st.tray.remove();
                 PostQuitMessage(0);
                 return 0;
@@ -1338,7 +1366,8 @@ mod command_tests {
         assert_eq!(command_id(IDM_MONITOR, 0), Some(IDM_MONITOR));
         assert_eq!(command_id(IDM_DEBUG_COPY, 0), Some(IDM_DEBUG_COPY));
         assert_eq!(command_id(IDM_GODFATHER, 0), Some(IDM_GODFATHER));
-        assert_eq!(command_id(IDM_GODFATHER + 1, 0), None);
+        assert_eq!(command_id(IDM_HOTKEY, 0), Some(IDM_HOTKEY));
+        assert_eq!(command_id(IDM_HOTKEY + 1, 0), None);
         // Bits extras não podem ser descartados e virar "Sair".
         assert_eq!(command_id(0x1_0000 | IDM_QUIT, 0), None);
         assert_eq!(command_id(IDM_QUIT, 0x1234), None);

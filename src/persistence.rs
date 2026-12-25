@@ -15,6 +15,7 @@ pub enum Change {
     Trash,
     Swearing,
     Godfather,
+    Hotkey(bool),
     Topmost,
     Sound,
     Visible,
@@ -45,6 +46,7 @@ impl Change {
                 config.trash_mode &= !config.godfather;
                 config.swearing &= config.trash_mode;
             }
+            Self::Hotkey(on) => config.hotkey = on,
             Self::Topmost => config.always_on_top = !config.always_on_top,
             Self::Sound => config.sound_enabled = !config.sound_enabled,
             Self::Visible => config.visible = !config.visible,

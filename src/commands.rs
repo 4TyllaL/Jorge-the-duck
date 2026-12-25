@@ -24,8 +24,14 @@ pub(super) const IDM_MONITOR: usize = 1020;
 pub(super) const IDM_DEBUG_NOTE: usize = 1021;
 pub(super) const IDM_DEBUG_COPY: usize = 1022;
 pub(super) const IDM_GODFATHER: usize = 1023;
+pub(super) const IDM_HOTKEY: usize = 1024;
 
-pub(super) fn panel_model(config: &Config, debug_active: bool, saving: bool) -> flyout::Model {
+pub(super) fn panel_model(
+    config: &Config,
+    debug_active: bool,
+    hotkey: bool,
+    saving: bool,
+) -> flyout::Model {
     let size = |id, size: Size, label| (id, label, config.size == size);
     let debug = if debug_active {
         (IDM_DEBUG_CANCEL, "Cancelar Debug")
@@ -57,6 +63,7 @@ pub(super) fn panel_model(config: &Config, debug_active: bool, saving: bool) -> 
             (IDM_TOPMOST, "Sempre no topo", config.always_on_top),
             (IDM_SOUND, "Som", config.sound_enabled),
             (IDM_VISIBLE, "Mostrar Jorge", config.visible),
+            (IDM_HOTKEY, hotkey::LABEL, hotkey),
             (
                 IDM_STARTUP,
                 "Iniciar com o Windows",
@@ -90,7 +97,12 @@ pub(super) unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>,
                 copy: session.markdown().is_some().then_some(IDM_DEBUG_COPY),
             });
         (
-            panel_model(&st.config, session.is_active(), st.persistence.pending()),
+            panel_model(
+                &st.config,
+                session.is_active(),
+                st.hotkey.is_active(),
+                st.persistence.pending(),
+            ),
             debug,
         )
     };
@@ -107,7 +119,7 @@ pub(super) unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>,
 /// O comando de um `WM_COMMAND` recebido pela janela. Qualquer programa do
 /// usuário pode mandar mensagens: só passa exatamente o que o painel envia.
 pub(super) fn command_id(wparam: usize, lparam: isize) -> Option<usize> {
-    (lparam == 0 && (IDM_TALK..=IDM_GODFATHER).contains(&wparam)).then_some(wparam)
+    (lparam == 0 && (IDM_TALK..=IDM_HOTKEY).contains(&wparam)).then_some(wparam)
 }
 
 /// Leva ao painel aberto o que acabou de mudar.
@@ -120,6 +132,7 @@ pub(super) unsafe fn refresh_panel(state_rc: &Rc<RefCell<AppState>>) {
         panel_model(
             &st.config,
             st.debug_session.is_active(),
+            st.hotkey.is_active(),
             st.persistence.pending(),
         )
     };
@@ -199,6 +212,21 @@ pub(super) unsafe fn handle_command(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>
         }
         return;
     }
+    let was_hotkey = state_rc.borrow().hotkey.is_active();
+    if id == IDM_HOTKEY {
+        // Registra antes de gravar: ligado no painel é sempre um atalho que funciona.
+        let accepted = {
+            let mut st = state_rc.borrow_mut();
+            st.hotkey.is_active() || st.hotkey.set(hwnd, true)
+        };
+        if !accepted {
+            win::warn_user(
+                hwnd,
+                "Outro programa já usa Ctrl+Alt+J. O atalho do Jorge continua desligado.",
+            );
+            return;
+        }
+    }
     let request = {
         let st = state_rc.borrow();
         if st.closing_since.is_some() {
@@ -209,6 +237,7 @@ pub(super) unsafe fn handle_command(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>
             IDM_TRASH => Some(Change::Trash),
             IDM_SWEAR => Some(Change::Swearing),
             IDM_GODFATHER => Some(Change::Godfather),
+            IDM_HOTKEY => Some(Change::Hotkey(!was_hotkey)),
             IDM_TOPMOST => Some(Change::Topmost),
             IDM_SOUND => Some(Change::Sound),
             IDM_VISIBLE => Some(Change::Visible),
@@ -366,7 +395,7 @@ pub(super) unsafe fn apply_command(
             );
             st.bubble.set_topmost(next);
         }
-        IDM_SOUND => {}
+        IDM_SOUND | IDM_HOTKEY => {}
         IDM_VISIBLE => {
             let mut st = state_rc.borrow_mut();
             let next = st.config.visible;

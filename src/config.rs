@@ -94,6 +94,8 @@ pub struct Config {
     pub swearing: bool,
     /// Terno, chapéu e charuto. Um temperamento por vez: exclui o Modo Trash.
     pub godfather: bool,
+    /// Atalho global para o Modo Debug; só com pedido explícito.
+    pub hotkey: bool,
     pub size: Size,
     pub behavior: Behavior,
     /// O arquivo existe mas não pôde ser lido nem copiado: nada é gravado por
@@ -113,6 +115,7 @@ impl Default for Config {
             trash_mode: false, // Must be explicitly enabled by the user.
             swearing: false,
             godfather: false,
+            hotkey: false,
             size: Size::Medium,
             behavior: Behavior::Walker,
             locked: false,
@@ -138,6 +141,7 @@ impl Config {
         out.push_str(&format!("trash_mode={}\n", self.trash_mode));
         out.push_str(&format!("swearing={}\n", self.swearing));
         out.push_str(&format!("godfather={}\n", self.godfather));
+        out.push_str(&format!("hotkey={}\n", self.hotkey));
         out.push_str(&format!("size={}\n", self.size.key()));
         out.push_str(&format!("behavior={}\n", self.behavior.key()));
         out
@@ -192,6 +196,7 @@ impl Config {
                 "trash_mode" => cfg.trash_mode = flag()?,
                 "swearing" => cfg.swearing = flag()?,
                 "godfather" => cfg.godfather = flag()?,
+                "hotkey" => cfg.hotkey = flag()?,
                 "size" => {
                     cfg.size = [Size::Small, Size::Medium, Size::Large]
                         .into_iter()
@@ -1006,6 +1011,16 @@ mod tests {
         assert!(Config::parse(&cfg.serialize()).unwrap().godfather);
         let both = Config::parse("trash_mode=true\nswearing=true\ngodfather=true\n").unwrap();
         assert!(both.godfather && !both.trash_mode && !both.swearing);
+    }
+
+    #[test]
+    fn hotkey_is_off_until_asked_and_round_trips() {
+        assert!(!Config::parse("").unwrap().hotkey);
+        let cfg = Config {
+            hotkey: true,
+            ..Config::default()
+        };
+        assert!(Config::parse(&cfg.serialize()).unwrap().hotkey);
     }
 
     #[test]

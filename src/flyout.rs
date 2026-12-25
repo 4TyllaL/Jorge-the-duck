@@ -710,6 +710,7 @@ mod tests {
                 "Sempre no topo",
                 "Som",
                 "Mostrar Jorge",
+                crate::hotkey::LABEL,
                 "Iniciar com o Windows",
             ]
             .into_iter()
