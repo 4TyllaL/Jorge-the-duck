@@ -102,10 +102,10 @@ Implementação entregue em 23/12/2026, com 115 testes passando, geometria e sel
 ## Fase 5 — Roteiros personalizados
 
 - [ ] Definir formato local versionado para título e sequência de perguntas, com limites de tamanho e quantidade.
-- [ ] Entregar roteiros iniciais para bug, revisão de código e decisão técnica.
+- [x] Entregar roteiros iniciais para bug, revisão de código e decisão técnica.
 - [ ] Permitir importar, selecionar e remover um roteiro, com prévia e validação antes de salvar.
 - [ ] Preservar o roteiro anterior se uma importação falhar; tratar os arquivos como dados, sem executar código.
-- [ ] Reutilizar a navegação entre etapas do Modo Debug.
+- [x] Reutilizar a navegação entre etapas do Modo Debug.
 - [x] Manter respostas sem gravação; exportar só por ação explícita (**Copiar como Markdown**, entregue em 24/12/2026).
 
 **Conclusão:** roteiro válido percorre início, retorno e conclusão; arquivo inválido não interrompe o aplicativo; textos longos permanecem legíveis nas escalas suportadas.

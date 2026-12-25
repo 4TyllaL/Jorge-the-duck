@@ -8,6 +8,10 @@
 - Encerrar ou sair com respostas não copiadas pede confirmação.
 - Esconder o Jorge não cancela mais o Modo Debug: ele volta na mesma pergunta.
 
+### Roteiros
+- O Modo Debug começa perguntando do que se trata: **Bug**, **Revisão** de código ou **Decisão** técnica, cada um com cinco perguntas.
+- Trocar de roteiro não apaga respostas: o Markdown sai com uma seção para cada roteiro respondido.
+
 ### Modo Padrinho
 - Terno, chapéu, charuto e falas próprias, em todas as poses. Vem desligado e fica no painel e no menu da bandeja.
 - Ligar o Modo Padrinho desliga o Modo Trash, e vice-versa.

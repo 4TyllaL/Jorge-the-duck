@@ -31,6 +31,9 @@ pub(super) const IDM_PAUSE_30: usize = 1026;
 pub(super) const IDM_PAUSE_60: usize = 1027;
 pub(super) const IDM_PAUSE_OPEN: usize = 1028;
 pub(super) const IDM_PAUSE_END: usize = 1029;
+/// Os roteiros, na ordem de `Script::ALL`.
+pub(super) const IDM_SCRIPT_BUG: usize = 1030;
+pub(super) const IDM_SCRIPT_DECISION: usize = IDM_SCRIPT_BUG + Script::ALL.len() - 1;
 const PAUSES: [(usize, &str); 3] = [
     (IDM_PAUSE_30, "Por &30 minutos"),
     (IDM_PAUSE_60, "Por &1 hora"),
@@ -114,6 +117,21 @@ pub(super) unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>,
                 back: session.can_go_back().then_some(IDM_DEBUG_BACK),
                 note: matches!(session.step(), DebugStep::Question(_)).then_some(IDM_DEBUG_NOTE),
                 copy: session.markdown().is_some().then_some(IDM_DEBUG_COPY),
+                scripts: if session.step() == DebugStep::Intro {
+                    Script::ALL
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, script)| {
+                            (
+                                IDM_SCRIPT_BUG + i,
+                                script.name(),
+                                script == session.script(),
+                            )
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
             });
         (
             panel_model(
@@ -139,7 +157,7 @@ pub(super) unsafe fn show_controls(hwnd: HWND, state_rc: &Rc<RefCell<AppState>>,
 /// O comando de um `WM_COMMAND` recebido pela janela. Qualquer programa do
 /// usuário pode mandar mensagens: só passa exatamente o que o painel envia.
 pub(super) fn command_id(wparam: usize, lparam: isize) -> Option<usize> {
-    (lparam == 0 && (IDM_TALK..=IDM_PAUSE_END).contains(&wparam)).then_some(wparam)
+    (lparam == 0 && (IDM_TALK..=IDM_SCRIPT_DECISION).contains(&wparam)).then_some(wparam)
 }
 
 /// Leva ao painel aberto o que acabou de mudar.
@@ -368,6 +386,13 @@ pub(super) unsafe fn apply_command(
         IDM_DEBUG_BACK => {
             let mut st = state_rc.borrow_mut();
             if st.debug_session.back() {
+                st.render_duck(hwnd, false);
+                st.show_debug_bubble(hwnd);
+            }
+        }
+        IDM_SCRIPT_BUG..=IDM_SCRIPT_DECISION => {
+            let mut st = state_rc.borrow_mut();
+            if st.debug_session.choose(Script::ALL[id - IDM_SCRIPT_BUG]) {
                 st.render_duck(hwnd, false);
                 st.show_debug_bubble(hwnd);
             }

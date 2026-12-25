@@ -303,6 +303,22 @@ try {
         if ((Get-ChildItem -LiteralPath $temporary -Recurse -File | Select-String -SimpleMatch 'Erro 500')) { throw 'uma anotação foi parar no disco' }
         Write-Output 'PASS anotações: navegação, esconder, confirmação, foco e nada em disco'
 
+        Send-Command 1015
+        Wait-For { (Bubble-Text) -match 'explica esse problema' } 'roteiros: introdução'
+        Invoke-Button 'Roteiro: Revisão de código'
+        Wait-For { (Bubble-Text) -match 'Me mostra essa mudança' } 'não trocou para revisão de código'
+        Invoke-Button 'Roteiro: Decisão técnica'
+        Wait-For { (Bubble-Text) -match 'Vamos decidir' } 'não trocou para decisão técnica'
+        Invoke-Button 'Começar'
+        Wait-For { (Bubble-Text) -match '^1/5: Que problema você precisa resolver' } 'decisão técnica: pergunta 1'
+        # Fora da introdução o roteiro não muda.
+        Send-Command 1030
+        for ($question = 2; $question -le 5; $question++) { Invoke-Button 'Próxima'; Wait-For { (Bubble-Text) -match "^$question/5`:" } "decisão técnica: pergunta $question" }
+        if ((Bubble-Text) -notmatch 'Qual você escolhe') { throw 'o roteiro mudou no meio das perguntas' }
+        Invoke-Button 'Fechar Modo Debug'
+        Wait-For { -not (Bubble-Text) } 'roteiros: encerramento'
+        Write-Output 'PASS roteiros: escolha na introdução e perguntas próprias'
+
         [RuntimeNative]::PostMessageW($script:duck, 0x205, [UIntPtr]::Zero, [IntPtr]::Zero) | Out-Null
         Wait-For { [RuntimeNative]::IsWindowVisible([RuntimeNative]::Find('JorgeTheDuckPanel', [IntPtr]::Zero)) } 'painel não abriu'
         $panel = [RuntimeNative]::Find('JorgeTheDuckPanel', [IntPtr]::Zero)

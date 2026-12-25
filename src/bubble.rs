@@ -25,6 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::a11y::{self, Role};
+use crate::debug_mode::Script;
 use crate::gfx::Canvas;
 use crate::note::{self, NoteField};
 use crate::system::Bounds;
@@ -39,6 +40,8 @@ pub const DEBUG_ACTION_BACK: usize = 1;
 pub const DEBUG_ACTION_NEXT: usize = 2;
 pub const DEBUG_ACTION_CANCEL: usize = 3;
 pub const DEBUG_ACTION_COPY: usize = 4;
+/// Esta e as duas seguintes escolhem o roteiro, na ordem de `Script::ALL`.
+pub const DEBUG_ACTION_SCRIPT: usize = 5;
 
 const OUTLINE: u32 = 0xFF3B_2314; // Matches sprite outline (#3B2314)
 const PAPER: u32 = 0xFFFF_FAF0; // Soft warm paper
@@ -103,6 +106,7 @@ struct BubbleHitState {
     next_rect: Option<HitRect>,
     cancel_rect: Option<HitRect>,
     copy_rect: Option<HitRect>,
+    script_rects: [Option<HitRect>; 3],
 }
 
 pub struct Bubble {
@@ -126,6 +130,8 @@ pub struct DebugView {
     pub body: &'static str,
     pub accessible: String,
     pub progress: Option<&'static str>,
+    /// Etiqueta quando não há progresso a mostrar.
+    pub badge: &'static str,
     pub can_back: bool,
     pub next: &'static str,
     pub extra: Extra,
@@ -135,6 +141,8 @@ pub struct DebugView {
 #[derive(Clone)]
 pub enum Extra {
     None,
+    /// Qual roteiro seguir, antes da primeira pergunta.
+    Choose(Script),
     /// Campo para responder a pergunta.
     Note {
         question: usize,
@@ -354,7 +362,7 @@ impl Bubble {
         let (min_w, extra_h) = match view.extra {
             Extra::None => (s(228), 0),
             Extra::Note { .. } => (s(260), s(note::HEIGHT) + gap),
-            Extra::Copy { .. } => (s(260), btn_h + gap),
+            Extra::Copy { .. } | Extra::Choose(_) => (s(260), btn_h + gap),
         };
         let next_label = view.next;
 
@@ -440,6 +448,26 @@ impl Bubble {
             }
         });
 
+        self.hit.script_rects = [None; 3];
+        if let Extra::Choose(chosen) = view.extra {
+            let each = (content_w - 2 * gap) / 3;
+            for (i, script) in Script::ALL.into_iter().enumerate() {
+                let (x0, y0) = (u + pad + i as i32 * (each + gap), by - extra_h);
+                let (border, fill) = if script == chosen {
+                    (u, PAPER)
+                } else {
+                    (1, BTN_BG)
+                };
+                draw_pixel_button(&mut canvas, x0, y0, each, btn_h, border, fill);
+                self.hit.script_rects[i] = Some(HitRect {
+                    x0,
+                    y0,
+                    x1: x0 + each,
+                    y1: y0 + btn_h,
+                });
+            }
+        }
+
         let back_rect = if view.can_back {
             let bw = s(76);
             let bx = u + pad;
@@ -464,7 +492,7 @@ impl Bubble {
         // Progress badge ("2/5") or mode label.
         let old_f = SelectObject(canvas.dc, font_small);
         SetTextColor(canvas.dc, MUTED);
-        let badge = view.progress.unwrap_or("DEBUG");
+        let badge = view.progress.unwrap_or(view.badge);
         let mut badge_rc = RECT {
             left: u + pad,
             top: cy,
@@ -536,6 +564,24 @@ impl Bubble {
             );
         }
 
+        for (script, rect) in Script::ALL.into_iter().zip(self.hit.script_rects) {
+            let Some(r) = rect else { continue };
+            let mut rc = RECT {
+                left: r.x0,
+                top: r.y0,
+                right: r.x1,
+                bottom: r.y1,
+            };
+            let mut label = w(script.label());
+            DrawTextW(
+                canvas.dc,
+                label.as_mut_ptr(),
+                -1,
+                &mut rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+
         // Primary button label.
         let mut nrc = RECT {
             left: nx,
@@ -582,7 +628,17 @@ impl Bubble {
         }
         // Botões antes do texto: quem ouvir a mudança já os encontra.
         let next_name = next_label.trim_matches(|c: char| !c.is_alphanumeric());
+        let scripts = Script::ALL.map(|script| {
+            let chosen = matches!(view.extra, Extra::Choose(c) if c == script);
+            let mark = if chosen { ", escolhido" } else { "" };
+            format!("Roteiro: {}{mark}", script.name())
+        });
         let mut buttons = Vec::new();
+        for (i, rect) in self.hit.script_rects.into_iter().enumerate() {
+            if let Some(r) = rect {
+                buttons.push((DEBUG_ACTION_SCRIPT + i, scripts[i].as_str(), r));
+            }
+        }
         if let Some(r) = self.hit.back_rect {
             buttons.push((DEBUG_ACTION_BACK, "Pergunta anterior", r));
         }
@@ -626,6 +682,7 @@ impl Bubble {
         self.hit.next_rect = None;
         self.hit.cancel_rect = None;
         self.hit.copy_rect = None;
+        self.hit.script_rects = [None; 3];
         self.note.hide();
         self.set_buttons(&[]);
     }
@@ -723,6 +780,12 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             PostMessageW(st.owner, WM_DEBUG_ACTION, DEBUG_ACTION_NEXT, 0);
                         } else if st.copy_rect.is_some_and(|r| r.contains(x, y)) {
                             PostMessageW(st.owner, WM_DEBUG_ACTION, DEBUG_ACTION_COPY, 0);
+                        } else if let Some(i) = st
+                            .script_rects
+                            .iter()
+                            .position(|r| r.is_some_and(|r| r.contains(x, y)))
+                        {
+                            PostMessageW(st.owner, WM_DEBUG_ACTION, DEBUG_ACTION_SCRIPT + i, 0);
                         } else if st.back_rect.is_some_and(|r| r.contains(x, y)) {
                             PostMessageW(st.owner, WM_DEBUG_ACTION, DEBUG_ACTION_BACK, 0);
                         }
@@ -772,6 +835,7 @@ mod button_tests {
                     body: "Pergunta de teste",
                     accessible: "1/5: Pergunta de teste".into(),
                     progress: Some("1/5"),
+                    badge: "DEBUG",
                     can_back: true,
                     next: "Próxima →",
                     extra: Extra::Note {
@@ -839,6 +903,12 @@ mod button_tests {
                     .buttons
                     .iter()
                     .any(|&b| GetDlgCtrlID(b) == DEBUG_ACTION_COPY as i32));
+                let mut intro = view.clone();
+                intro.extra = Extra::Choose(Script::Review);
+                bubble.show_debug(intro, (900, 900), bounds, 96);
+                let has = |id: usize| bubble.buttons.iter().any(|&b| GetDlgCtrlID(b) == id as i32);
+                assert!((0..3).all(|i| has(DEBUG_ACTION_SCRIPT + i)));
+                assert!(!has(DEBUG_ACTION_COPY));
             }
             DestroyWindow(owner);
         }

@@ -22,6 +22,8 @@ cargo build --release
 
 Depois abra `target\release\jorge-the-duck.exe`. O botão direito no pato mostra todos os ajustes.
 
+**Modo Debug:** cinco perguntas para um bug, uma revisão de código ou uma decisão técnica. Responda se quiser e copie tudo como Markdown.
+
 **Modo Padrinho:** ligue no painel para ele vestir terno, chapéu e charuto, e falar à altura.
 
 **Atalho:** ligue **Atalho Ctrl+Alt+J** no painel para abrir o Modo Debug de qualquer programa. Vem desligado.

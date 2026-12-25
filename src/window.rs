@@ -35,10 +35,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::audio;
 use crate::bubble::{
     Bubble, DebugView, Extra, DEBUG_ACTION_BACK, DEBUG_ACTION_CANCEL, DEBUG_ACTION_COPY,
-    DEBUG_ACTION_NEXT, WM_BUBBLE_CLICK, WM_DEBUG_ACTION,
+    DEBUG_ACTION_NEXT, DEBUG_ACTION_SCRIPT, WM_BUBBLE_CLICK, WM_DEBUG_ACTION,
 };
 use crate::config::{self, Behavior, Config, Size};
-use crate::debug_mode::{DebugExpression, DebugSession, DebugStep};
+use crate::debug_mode::{DebugExpression, DebugSession, DebugStep, Script};
 use crate::dialogue::DialogueState;
 use crate::duck::{DuckMood, DuckState};
 use crate::flyout;
@@ -298,10 +298,14 @@ impl AppState {
         };
         let session = &self.debug_session;
         let extra = match session.step() {
-            DebugStep::Question(question) => Extra::Note {
-                question,
-                text: session.note(question).to_string(),
-            },
+            DebugStep::Question(_) => {
+                let question = session.note_slot().unwrap_or_default();
+                Extra::Note {
+                    question,
+                    text: session.note(question).to_string(),
+                }
+            }
+            DebugStep::Intro => Extra::Choose(session.script()),
             DebugStep::Conclusion if session.markdown().is_some() => Extra::Copy {
                 done: session.copied(),
             },
@@ -311,6 +315,7 @@ impl AppState {
             body,
             accessible,
             progress: session.progress_label(),
+            badge: session.script().badge(),
             can_back: session.can_go_back(),
             next: session.next_button_label(),
             extra,
@@ -1102,7 +1107,12 @@ unsafe extern "system" fn wnd_proc(
                     DEBUG_ACTION_NEXT => handle_command(hwnd, &state_rc, IDM_DEBUG_NEXT),
                     DEBUG_ACTION_COPY => handle_command(hwnd, &state_rc, IDM_DEBUG_COPY),
                     DEBUG_ACTION_CANCEL => handle_command(hwnd, &state_rc, IDM_DEBUG_CANCEL),
-                    _ => {}
+                    action => {
+                        let index = action.wrapping_sub(DEBUG_ACTION_SCRIPT);
+                        if index < Script::ALL.len() {
+                            handle_command(hwnd, &state_rc, IDM_SCRIPT_BUG + index);
+                        }
+                    }
                 }
                 return 0;
             }
@@ -1440,7 +1450,11 @@ mod command_tests {
         assert_eq!(command_id(IDM_GODFATHER, 0), Some(IDM_GODFATHER));
         assert_eq!(command_id(IDM_HOTKEY, 0), Some(IDM_HOTKEY));
         assert_eq!(command_id(IDM_PAUSE_END, 0), Some(IDM_PAUSE_END));
-        assert_eq!(command_id(IDM_PAUSE_END + 1, 0), None);
+        assert_eq!(
+            command_id(IDM_SCRIPT_DECISION, 0),
+            Some(IDM_SCRIPT_DECISION)
+        );
+        assert_eq!(command_id(IDM_SCRIPT_DECISION + 1, 0), None);
         // Bits extras não podem ser descartados e virar "Sair".
         assert_eq!(command_id(0x1_0000 | IDM_QUIT, 0), None);
         assert_eq!(command_id(IDM_QUIT, 0x1234), None);

@@ -14,6 +14,132 @@ pub enum DebugStep {
     Conclusion,
 }
 
+/// O que está em conversa: cada roteiro tem as suas perguntas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Script {
+    #[default]
+    Bug,
+    Review,
+    Decision,
+}
+
+impl Script {
+    pub const ALL: [Script; 3] = [Script::Bug, Script::Review, Script::Decision];
+
+    /// Nome curto, para caber no botão do balão.
+    pub fn label(self) -> &'static str {
+        match self {
+            Script::Bug => "Bug",
+            Script::Review => "Revisão",
+            Script::Decision => "Decisão",
+        }
+    }
+
+    /// Nome por extenso, para o menu e o leitor de tela.
+    pub fn name(self) -> &'static str {
+        match self {
+            Script::Bug => "Bug",
+            Script::Review => "Revisão de código",
+            Script::Decision => "Decisão técnica",
+        }
+    }
+
+    /// Etiqueta do balão fora das perguntas.
+    pub fn badge(self) -> &'static str {
+        match self {
+            Script::Bug => "DEBUG",
+            Script::Review => "REVISÃO",
+            Script::Decision => "DECISÃO",
+        }
+    }
+
+    fn heading(self) -> &'static str {
+        match self {
+            Script::Bug => "## Debug com o Jorge",
+            Script::Review => "## Revisão de código com o Jorge",
+            Script::Decision => "## Decisão técnica com o Jorge",
+        }
+    }
+
+    /// Introdução e perguntas no tom escolhido.
+    fn lines(self, tone: Tone) -> (&'static str, &'static [&'static str; TOTAL_QUESTIONS]) {
+        match (self, tone) {
+            (Script::Bug, Tone::Normal) => (INTRO_NORMAL, &QUESTIONS_NORMAL),
+            (Script::Bug, Tone::Trash) => (INTRO_TRASH, &QUESTIONS_TRASH),
+            (Script::Bug, Tone::Swear) => (INTRO_SWEAR, &QUESTIONS_SWEAR),
+            (Script::Review, Tone::Normal) => (
+                "Me mostra essa mudança antes de mandar.",
+                &[
+                    "O que essa mudança faz, em uma frase?",
+                    "Qual parte você teria mais dificuldade de explicar?",
+                    "Quais casos de erro você testou?",
+                    "O que dá para tirar sem perder nada?",
+                    "Quem ler isso daqui a seis meses vai entender?",
+                ],
+            ),
+            (Script::Review, Tone::Trash) => (
+                "Deixa eu ver a arte antes de virar PR.",
+                &[
+                    "Resume essa obra em uma frase. Se conseguir.",
+                    "Qual parte você torce pra ninguém perguntar?",
+                    "Testou os erros ou só o caminho feliz, campeão?",
+                    "Quanto disso aí é enfeite?",
+                    "Daqui a seis meses, alguém entende essa bagunça?",
+                ],
+            ),
+            (Script::Review, Tone::Swear) => (
+                "Mostra essa merda antes de virar PR.",
+                &[
+                    "Que porra essa mudança faz, em uma frase?",
+                    "Qual parte tá uma merda e você sabe?",
+                    "Testou os erros ou testou porra nenhuma?",
+                    "O que dá pra arrancar dessa bosta?",
+                    "Daqui a seis meses, quem entende essa merda?",
+                ],
+            ),
+            (Script::Decision, Tone::Normal) => (
+                "Vamos decidir isso juntos.",
+                &[
+                    "Que problema você precisa resolver?",
+                    "Quais são as opções, incluindo não fazer nada?",
+                    "O que você perde com cada uma?",
+                    "Se der errado, é fácil voltar atrás?",
+                    "Qual você escolhe, e por quê?",
+                ],
+            ),
+            (Script::Decision, Tone::Trash) => (
+                "Não consegue decidir sozinho? Senta aí.",
+                &[
+                    "Qual é o problema de verdade, sem enrolar?",
+                    "Quais opções? 'Reescrever em Rust' não vale.",
+                    "E qual é a pegadinha de cada uma?",
+                    "Se der ruim, dá pra voltar ou já era?",
+                    "Chega de reunião. Qual vai ser, e por quê?",
+                ],
+            ),
+            (Script::Decision, Tone::Swear) => (
+                "Decide essa porra comigo. Bora.",
+                &[
+                    "Qual é a porra do problema?",
+                    "Quais opções, caralho? Fala todas.",
+                    "E que merda cada uma traz junto?",
+                    "Se der merda, dá pra voltar?",
+                    "Decide logo, porra. Qual e por quê?",
+                ],
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Tone {
+    Normal,
+    Trash,
+    Swear,
+}
+
+const NOTE_SLOTS: usize = TOTAL_QUESTIONS * Script::ALL.len();
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DebugExpression {
     None,
@@ -61,9 +187,11 @@ const CONCLUSION_TRASH: &str = "Viu? Até um pato resolveu sua terapia.";
 pub struct DebugSession {
     /// Palavrões no Modo Trash.
     pub swearing: bool,
+    script: Script,
     step: DebugStep,
     just_went_back: bool,
-    notes: [String; TOTAL_QUESTIONS],
+    /// As respostas de todos os roteiros, um depois do outro.
+    notes: [String; NOTE_SLOTS],
     /// As anotações como estão agora já foram copiadas.
     copied: bool,
 }
@@ -72,6 +200,7 @@ impl Default for DebugSession {
     fn default() -> Self {
         Self {
             swearing: false,
+            script: Script::Bug,
             step: DebugStep::Inactive,
             just_went_back: false,
             notes: Default::default(),
@@ -92,8 +221,31 @@ impl DebugSession {
     /// Start a new debugging session from the introduction.
     pub fn start(&mut self) {
         self.cancel();
+        self.script = Script::Bug;
         self.step = DebugStep::Intro;
         self.just_went_back = false;
+    }
+
+    pub fn script(&self) -> Script {
+        self.script
+    }
+
+    /// Troca o roteiro; só na introdução, antes das perguntas.
+    pub fn choose(&mut self, script: Script) -> bool {
+        if self.step != DebugStep::Intro || self.script == script {
+            return false;
+        }
+        self.script = script;
+        self.just_went_back = false;
+        true
+    }
+
+    /// Onde a resposta da pergunta atual é guardada; muda com o roteiro.
+    pub fn note_slot(&self) -> Option<usize> {
+        match self.step {
+            DebugStep::Question(i) => Some(self.script as usize * TOTAL_QUESTIONS + i),
+            _ => None,
+        }
     }
 
     /// Advance forward one step. Finishing the conclusion ends the session cleanly.
@@ -147,17 +299,24 @@ impl DebugSession {
 
     /// As respostas prontas para uma issue; `None` se nada foi anotado.
     pub fn markdown(&self) -> Option<String> {
-        let mut out = String::from("## Debug com o Jorge\n");
-        let mut any = false;
-        for (question, note) in QUESTIONS_NORMAL.iter().zip(&self.notes) {
-            let note = note.trim();
-            if !note.is_empty() {
-                any = true;
-                let note = note.replace("\r\n", "\n");
-                out.push_str(&format!("\n**{question}**\n\n{note}\n"));
+        let mut sections = Vec::new();
+        for (script, notes) in Script::ALL
+            .into_iter()
+            .zip(self.notes.chunks(TOTAL_QUESTIONS))
+        {
+            let mut section = String::new();
+            for (question, note) in script.lines(Tone::Normal).1.iter().zip(notes) {
+                let note = note.trim();
+                if !note.is_empty() {
+                    let note = note.replace("\r\n", "\n");
+                    section.push_str(&format!("\n**{question}**\n\n{note}\n"));
+                }
+            }
+            if !section.is_empty() {
+                sections.push(format!("{}\n{section}", script.heading()));
             }
         }
-        any.then_some(out)
+        (!sections.is_empty()).then(|| sections.join("\n"))
     }
 
     pub fn mark_copied(&mut self) {
@@ -202,31 +361,20 @@ impl DebugSession {
 
     /// Prompt text for the active step in Brazilian Portuguese.
     pub fn text(&self, trash_mode: bool) -> Option<&'static str> {
+        let tone = match (trash_mode, self.swearing) {
+            (false, _) => Tone::Normal,
+            (true, false) => Tone::Trash,
+            (true, true) => Tone::Swear,
+        };
+        let (intro, questions) = self.script.lines(tone);
         match self.step {
             DebugStep::Inactive => None,
-            DebugStep::Intro => Some(if trash_mode && self.swearing {
-                INTRO_SWEAR
-            } else if trash_mode {
-                INTRO_TRASH
-            } else {
-                INTRO_NORMAL
-            }),
-            DebugStep::Question(i) => {
-                let pool = if trash_mode && self.swearing {
-                    &QUESTIONS_SWEAR
-                } else if trash_mode {
-                    &QUESTIONS_TRASH
-                } else {
-                    &QUESTIONS_NORMAL
-                };
-                pool.get(i).copied()
-            }
-            DebugStep::Conclusion => Some(if trash_mode && self.swearing {
-                CONCLUSION_SWEAR
-            } else if trash_mode {
-                CONCLUSION_TRASH
-            } else {
-                CONCLUSION_NORMAL
+            DebugStep::Intro => Some(intro),
+            DebugStep::Question(i) => questions.get(i).copied(),
+            DebugStep::Conclusion => Some(match tone {
+                Tone::Swear => CONCLUSION_SWEAR,
+                Tone::Trash => CONCLUSION_TRASH,
+                Tone::Normal => CONCLUSION_NORMAL,
             }),
         }
     }
@@ -352,6 +500,69 @@ mod tests {
         assert!(!s.copied() && s.has_unsaved_notes());
         s.set_note(0, "");
         assert!(!s.has_unsaved_notes());
+    }
+
+    #[test]
+    fn each_script_walks_its_own_questions_in_every_tone() {
+        let mut seen = std::collections::HashSet::new();
+        for script in Script::ALL {
+            for (trash, swearing) in [(false, false), (true, false), (true, true)] {
+                let mut s = DebugSession {
+                    swearing,
+                    ..DebugSession::default()
+                };
+                s.start();
+                assert_eq!(s.script(), Script::Bug, "sempre começa em bug");
+                assert_eq!(s.choose(script), script != Script::Bug);
+                assert_eq!(s.script(), script);
+                for _ in 0..=TOTAL_QUESTIONS {
+                    let text = s.text(trash).unwrap();
+                    assert!(seen.insert(text), "repetida: {text}");
+                    if !swearing {
+                        let lower = text.to_lowercase();
+                        for word in ["porra", "merda", "caralho", "bosta", "cagada"] {
+                            assert!(!lower.contains(word), "{text}");
+                        }
+                    }
+                    s.next();
+                }
+                assert_eq!(s.step(), DebugStep::Conclusion);
+            }
+        }
+    }
+
+    #[test]
+    fn the_script_changes_only_in_the_introduction() {
+        let mut s = DebugSession::default();
+        assert!(!s.choose(Script::Review), "sem sessão");
+        s.start();
+        assert!(s.choose(Script::Review));
+        s.next();
+        assert!(!s.choose(Script::Decision));
+        assert_eq!(s.script(), Script::Review);
+        s.back();
+        assert!(s.choose(Script::Decision));
+    }
+
+    #[test]
+    fn changing_the_script_keeps_the_answers_of_both() {
+        let mut s = DebugSession::default();
+        s.start();
+        s.next();
+        s.set_note(s.note_slot().unwrap(), "salvar");
+        s.back();
+        s.choose(Script::Decision);
+        s.next();
+        assert_eq!(s.note(s.note_slot().unwrap()), "", "outra pergunta");
+        s.set_note(s.note_slot().unwrap(), "qual banco usar");
+        let text = s.markdown().unwrap();
+        assert_eq!(
+            text,
+            "## Debug com o Jorge\n\n\
+             **O que você esperava que acontecesse?**\n\nsalvar\n\n\
+             ## Decisão técnica com o Jorge\n\n\
+             **Que problema você precisa resolver?**\n\nqual banco usar\n"
+        );
     }
 
     #[test]

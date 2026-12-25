@@ -22,6 +22,8 @@ pub struct Debug {
     pub back: Option<usize>,
     pub note: Option<usize>,
     pub copy: Option<usize>,
+    /// (id, nome, escolhido); vazio fora da introdução.
+    pub scripts: Vec<(usize, &'static str, bool)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -51,6 +53,9 @@ fn mnemonic(label: &str) -> String {
         "Som" => "&Som",
         "Mostrar Jorge" => "&Mostrar Jorge",
         "Iniciar com o Windows" => "Iniciar com o &Windows",
+        "Bug" => "&Bug",
+        "Revisão de código" => "&Revisão de código",
+        "Decisão técnica" => "&Decisão técnica",
         "Pequeno" => "&Pequeno",
         "Médio" => "&Médio",
         "Grande" => "&Grande",
@@ -81,6 +86,13 @@ fn entries(m: &Model, debug: Option<&Debug>) -> Vec<Entry> {
     if let Some(d) = debug {
         out.push(Entry::Note(d.question.clone()));
         out.push(item(d.next, "&Próximo passo", false));
+        if !d.scripts.is_empty() {
+            let scripts = d.scripts.iter();
+            out.push(Entry::Sub(
+                "&Qual roteiro",
+                scripts.map(|&(id, name, on)| item(id, name, on)).collect(),
+            ));
+        }
         if let Some(back) = d.back {
             out.push(item(back, "Pergunta &anterior", false));
         }
@@ -310,6 +322,11 @@ mod tests {
             back: Some(31),
             note: Some(32),
             copy: Some(33),
+            scripts: vec![
+                (34, "Bug", true),
+                (35, "Revisão de código", false),
+                (36, "Decisão técnica", false),
+            ],
         };
         let with_debug = entries(&model(), Some(&debug));
         check_level(&with_debug);
